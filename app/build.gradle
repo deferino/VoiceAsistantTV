@@ -11,8 +11,8 @@ android {
         applicationId 'com.voiceasistanttv.stt'
         minSdk 23
         targetSdk 34
-        versionCode 2
-        versionName '0.2.0'
+        versionCode 3
+        versionName '0.3.0'
     }
 
     buildTypes {
@@ -33,6 +33,8 @@ android {
     kotlinOptions {
         jvmTarget = '17'
     }
+    // The setup script for "Set up on this TV"; only this file: scripts/ also holds private ones (tv.txt).
+    sourceSets.main.assets.srcDir("$buildDir/generated/setupScript")
     lint {
         abortOnError false
     }
@@ -43,6 +45,14 @@ android {
         }
     }
 }
+
+def copySetupScript = tasks.register('copySetupScript', Copy) {
+    from('../scripts/tv-setup.sh')
+    into("$buildDir/generated/setupScript")
+    // A Windows checkout may have CRLF line ends, which the TV's shell does not understand.
+    filter(org.apache.tools.ant.filters.FixCrLfFilter, eol: org.apache.tools.ant.filters.FixCrLfFilter.CrLf.newInstance('lf'))
+}
+tasks.named('preBuild') { dependsOn(copySetupScript) }
 
 dependencies {
     // Intentionally empty: only Android framework APIs are used (lightweight app).

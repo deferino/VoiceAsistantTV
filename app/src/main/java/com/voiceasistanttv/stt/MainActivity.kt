@@ -58,10 +58,17 @@ class MainActivity : Activity() {
     private var inList = false
     /** Views are being replaced: focus changes caused by that are not the user's. */
     private var rebuilding = false
+    /** The user is in the TV's settings to allow the installation of updates. */
+    private var updateWaits = false
+    private var phonePage: PhoneSetup? = null
+    private var phonePanel: Panels.Progress? = null
+    /** The TV asks "Allow USB debugging?" (see [setUpHere]). */
+    private var questionOpen = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         Config.init(this)
+        updateWaits = savedInstanceState?.getBoolean(UPDATE_WAITS) == true
         window.setBackgroundDrawable(
             GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(Ink.BG_TOP, Ink.BG))
         )
@@ -108,6 +115,12 @@ class MainActivity : Activity() {
         super.onResume()
         Config.importFile(this)
         render()
+        if (updateWaits) {
+            updateWaits = false
+            if (Updater.mayInstall(this)) checkForUpdate()
+        }
+        // Back from the TV's question: if it was allowed, the setup goes on within a moment.
+        if (questionOpen) list.postDelayed({ if (questionOpen) SelfSetup.giveUp() }, 5000L)
     }
 
     @Deprecated("Deprecated in Java")
@@ -130,13 +143,8 @@ class MainActivity : Activity() {
     private fun fillRail() {
         rail.removeAllViews()
         railItems.clear()
-        val version = try {
-            packageManager.getPackageInfo(packageName, 0).versionName ?: ""
-        } catch (_: Exception) {
-            ""
-        }
         rail.addView(label(Lang.s(R.string.app_title), 19f, Ink.TEXT, MEDIUM).apply { setPadding(dp(14), dp(4), 0, 0) })
-        rail.addView(label(version, 13f, Ink.FAINT).apply { setPadding(dp(14), dp(1), 0, dp(18)) })
+        rail.addView(label(Updater.installed(this), 13f, Ink.FAINT).apply { setPadding(dp(14), dp(1), 0, dp(18)) })
         for (c in Cat.values()) {
             val item = railItem(c)
             railItems.add(item)
@@ -209,8 +217,8 @@ class MainActivity : Activity() {
         list.removeAllViews()
         rows.clear()
         val items = rowsOf(cat)
-        // Nine lines need a little less height each to fit on the screen.
-        val height = if (items.size > 8) 41 else 46
+        // Many lines need a little less height each, so that the help under them fits on the screen too.
+        val height = if (items.size > 7) 41 else 46
         items.forEachIndexed { i, r -> addRow(r, i, i == items.size - 1, height) }
         scroll.scrollTo(0, 0)
     }
@@ -278,6 +286,11 @@ class MainActivity : Activity() {
 
     private fun statusRows() = listOf(
         Row(
+            Lang.s(R.string.row_setup), Lang.s(if (allReady()) R.string.setup_ready else R.string.act_start),
+            Lang.s(R.string.help_setup), tone(allReady())
+        ) { offerSetup() },
+        Row(Lang.s(R.string.row_phone), Lang.s(R.string.act_open), Lang.s(R.string.help_phone)) { enterFromPhone() },
+        Row(
             Lang.s(R.string.row_mic_perm), Lang.s(if (micGranted()) R.string.perm_granted else R.string.perm_not_granted),
             Lang.s(R.string.help_mic_perm), tone(micGranted())
         ) { requestMic() },
@@ -291,7 +304,7 @@ class MainActivity : Activity() {
             Lang.s(R.string.row_a11y), Lang.s(if (a11yEnabled()) R.string.on else R.string.off), a11yStatus(), tone(a11yEnabled())
         ) { openAccessibility() },
         Row(Lang.s(R.string.row_ui_language), uiLanguageLabel(), "") { pickUiLanguage() },
-        Row(Lang.s(R.string.row_adb), Lang.s(R.string.act_show), Lang.s(R.string.row_adb_sub)) { showAdbHelp() }
+        Row(Lang.s(R.string.row_update), Updater.installed(this), Lang.s(R.string.help_update)) { checkForUpdate() }
     )
 
     private fun speechRows() = listOfNotNull(
@@ -708,6 +721,207 @@ class MainActivity : Activity() {
         }
     }
 
+    // ------------------------------------------------------------------ setup without a computer
+
+    private fun offerSetup() = Panels.ask(
+        this, Lang.s(R.string.row_setup), Lang.s(R.string.setup_intro),
+        listOf(Lang.s(R.string.act_start) to { setUpHere() }, Lang.s(R.string.btn_cancel) to {})
+    )
+
+    private fun setUpHere() {
+        val title = Lang.s(R.string.row_setup)
+        val panel = Panels.busy(this, title, Lang.s(R.string.setup_connecting))
+        Thread {
+            val result = SelfSetup.run(applicationContext, {
+                runOnUiThread {
+                    questionOpen = true
+                    panel.text(Lang.s(R.string.setup_allow))
+                }
+            }, {
+                runOnUiThread {
+                    questionOpen = false
+                    panel.text(Lang.s(R.string.setup_running))
+                }
+            })
+            runOnUiThread {
+                questionOpen = false
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                panel.dismiss()
+                render()
+                val again = Lang.s(R.string.btn_again) to { setUpHere() }
+                val close = Lang.s(R.string.btn_close) to {}
+                when (result) {
+                    SelfSetup.Result.OK ->
+                        if (Config.sttKey.isNotBlank()) message(title, Lang.s(R.string.setup_done))
+                        else Panels.ask(
+                            this, title, Lang.s(R.string.setup_done) + "\n\n" + Lang.s(R.string.setup_key_next),
+                            listOf(Lang.s(R.string.btn_from_phone) to { enterFromPhone() }, Lang.s(R.string.btn_later) to {})
+                        )
+                    SelfSetup.Result.NOT_BOUND -> message(title, Lang.s(R.string.setup_not_bound))
+                    SelfSetup.Result.DEBUGGING_OFF -> Panels.ask(
+                        this, title, Lang.s(R.string.setup_debugging_off),
+                        listOf(Lang.s(R.string.btn_open_settings) to { openDeviceSettings() }, again) // Back closes; a third button does not fit
+                    )
+                    SelfSetup.Result.UNSUPPORTED -> message(title, Lang.s(R.string.setup_unsupported))
+                    SelfSetup.Result.NOT_ALLOWED -> Panels.ask(this, title, Lang.s(R.string.setup_not_allowed), listOf(again, close))
+                    SelfSetup.Result.FAILED -> Panels.ask(this, title, Lang.s(R.string.setup_failed), listOf(again, close))
+                }
+            }
+        }.start()
+    }
+
+    /** Shows a QR code, and the address and the code to type, for the page of [PhoneSetup]; the page exists only while this panel is open. */
+    private fun enterFromPhone() {
+        val title = Lang.s(R.string.row_phone)
+        lateinit var panel: Panels.Progress
+        val phone = try {
+            PhoneSetup { end ->
+                runOnUiThread {
+                    if (isFinishing || isDestroyed) return@runOnUiThread
+                    panel.dismiss()
+                    render()
+                    message(title, Lang.s(if (end == PhoneSetup.End.SAVED) R.string.phone_saved_tv else R.string.phone_too_many))
+                }
+            }
+        } catch (_: java.io.IOException) {
+            message(title, Lang.s(R.string.phone_no_network))
+            return
+        }
+        phonePage = phone
+        panel = Panels.picture(this, title, Lang.s(R.string.phone_scan), QrView(this, phone.link, 5.5f), phoneText(phone)) {
+            phone.close()
+            phonePage = null
+        }
+        phonePanel = panel
+        phone.start()
+    }
+
+    /** The address and the code large enough to read from the sofa. */
+    private fun phoneText(phone: PhoneSetup): CharSequence {
+        val address = phone.address.removePrefix("http://")
+        val code = phone.code.chunked(3).joinToString(" ")
+        val text = android.text.SpannableString(Lang.s(R.string.phone_steps, address, code))
+        for (part in listOf(address, code)) {
+            val at = text.indexOf(part)
+            text.setSpan(android.text.style.RelativeSizeSpan(1.3f), at, at + part.length, 0)
+            text.setSpan(android.text.style.ForegroundColorSpan(Ink.ACCENT), at, at + part.length, 0)
+        }
+        return text
+    }
+
+    override fun onStop() {
+        super.onStop()
+        // Another app is in front: the page must not stay reachable.
+        if (phonePage != null) phonePanel?.dismiss()
+    }
+
+    /** Developer options if they are unlocked, otherwise the main settings, where "About" leads to them. */
+    private fun openDeviceSettings() {
+        val unlocked = Settings.Global.getInt(contentResolver, Settings.Global.DEVELOPMENT_SETTINGS_ENABLED, 0) == 1
+        val actions = listOfNotNull(
+            if (unlocked) Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS else null, Settings.ACTION_DEVICE_INFO_SETTINGS, Settings.ACTION_SETTINGS
+        )
+        for (action in actions) {
+            try {
+                startActivity(Intent(action))
+                return
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ update
+
+    /** Runs [work] outside the main thread behind a [title] panel; [done] gets the result, or null after an error (shown here). */
+    private fun <T : Any> background(title: String, text: String, work: (Panels.Progress) -> T, done: (T) -> Unit) {
+        val panel = Panels.busy(this, title, text)
+        Thread {
+            var error = ""
+            val result = try {
+                work(panel)
+            } catch (e: Exception) {
+                error = e.message ?: e.javaClass.simpleName
+                null
+            }
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                panel.dismiss()
+                if (result == null) message(title, Lang.s(R.string.test_failed, error)) else done(result)
+            }
+        }.start()
+    }
+
+    private fun checkForUpdate() {
+        val title = Lang.s(R.string.row_update)
+        val now = Updater.installed(this)
+        background(title, Lang.s(R.string.update_checking), { Updater.latest() }) { r ->
+            when {
+                !Updater.isNewer(r.version, now) -> message(title, Lang.s(R.string.update_none, now))
+                r.apkUrl == null -> message(title, Lang.s(R.string.update_no_file, r.version))
+                else -> Panels.ask(
+                    this, Lang.s(R.string.update_new, r.version), Lang.s(R.string.update_keeps) + "\n\n" + plainNotes(r.notes),
+                    listOf(Lang.s(R.string.btn_update) to { if (Updater.mayInstall(this)) downloadUpdate(r) else askInstallPermission() }, Lang.s(R.string.btn_later) to {})
+                )
+            }
+        }
+    }
+
+    /**
+     * Before the download, because Android closes the app when this permission is given: the screen is then built again
+     * and goes on with the update by itself ([updateWaits]).
+     */
+    private fun askInstallPermission() = Panels.ask(
+        this, Lang.s(R.string.row_update), Lang.s(R.string.update_permission, Lang.s(R.string.app_name)),
+        listOf(Lang.s(R.string.btn_open_settings) to {
+            updateWaits = true
+            try {
+                startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, android.net.Uri.parse("package:$packageName")))
+            } catch (_: Exception) {
+                openDeviceSettings()
+            }
+        }, Lang.s(R.string.btn_later) to {})
+    )
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putBoolean(UPDATE_WAITS, updateWaits)
+    }
+
+    /** The release notes without their Markdown signs. */
+    private fun plainNotes(notes: String): String {
+        val lines = notes.replace("\r", "").lines().map { line ->
+            line.trim().trimStart('#', ' ').replace(Regex("^[-*] "), "• ").replace("**", "").replace("`", "")
+                .replace(Regex("!?\\[([^\\]]*)]\\([^)]*\\)"), "$1")
+        }
+        return lines.joinToString("\n").replace(Regex("\n{3,}"), "\n\n").trim().let { if (it.length > 700) it.take(700).trimEnd() + "…" else it }
+    }
+
+    private fun downloadUpdate(r: Updater.Release) {
+        val title = Lang.s(R.string.update_new, r.version)
+        val app = applicationContext
+        Updater.onQuestion = { startActivity(it) }
+        Updater.onFailed = { error ->
+            if (error != null && !isFinishing && !isDestroyed) message(title, Lang.s(R.string.test_failed, error))
+        }
+        background(title, Lang.s(R.string.update_loading, Lang.pct(0)), { panel ->
+            val file = Updater.download(app, r) { runOnUiThread { panel.text(Lang.s(R.string.update_loading, Lang.pct(it))) } }
+            Updater.check(app, file).also { if (it == Updater.Check.OK) Updater.install(app, file) else file.delete() }
+        }) { check ->
+            when (check) {
+                Updater.Check.OK -> {} // Android's own question comes up now.
+                Updater.Check.OTHER_SIGNATURE -> message(title, Lang.s(R.string.update_other_signature))
+                Updater.Check.NOT_NEWER -> message(title, Lang.s(R.string.update_none, Updater.installed(this)))
+                Updater.Check.BROKEN -> message(title, Lang.s(R.string.test_failed, Lang.s(R.string.update_broken)))
+            }
+        }
+    }
+
+    override fun onDestroy() {
+        Updater.onQuestion = null
+        Updater.onFailed = null
+        super.onDestroy()
+    }
+
     // ------------------------------------------------------------------ API settings
 
     private fun maskKey(k: String): String = when {
@@ -907,5 +1121,6 @@ class MainActivity : Activity() {
     private companion object {
         /** Settings.Secure key of the system speech recognizer. */
         const val RECOGNIZER = "voice_recognition_service"
+        const val UPDATE_WAITS = "updateWaits"
     }
 }

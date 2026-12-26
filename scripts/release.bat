@@ -1,6 +1,6 @@
 @echo off
 rem Builds the release APK and prepares the installer package in dist\ :
-rem   dist\VoiceSearch.apk, install.bat, tv-setup.sh, restore-defaults.sh, README.txt
+rem   dist\VoiceSearch.apk, install.bat, tv-setup.sh, tv-settings.ps1, restore-defaults.sh, README.txt
 rem   dist\VoiceSearch-installer.zip   (the file to upload to GitHub Releases)
 rem Usage: scripts\release.bat        (waits at the end)
 rem        scripts\release.bat auto   (closes without waiting)
@@ -36,8 +36,9 @@ copy /y "%APK%" dist\VoiceSearch.apk >nul
 copy /y install.bat dist\install.bat >nul
 copy /y scripts\tv-setup.sh dist\tv-setup.sh >nul
 copy /y scripts\restore-defaults.sh dist\restore-defaults.sh >nul
+copy /y scripts\tv-settings.ps1 dist\tv-settings.ps1 >nul
 copy /y scripts\dist-readme.txt dist\README.txt >nul
-powershell -NoProfile -ExecutionPolicy Bypass -Command "Compress-Archive -Force -DestinationPath 'dist\VoiceSearch-installer.zip' -Path 'dist\VoiceSearch.apk','dist\install.bat','dist\tv-setup.sh','dist\restore-defaults.sh','dist\README.txt'" >> logs\release.log 2>&1
+powershell -NoProfile -ExecutionPolicy Bypass -Command "Compress-Archive -Force -DestinationPath 'dist\VoiceSearch-installer.zip' -Path 'dist\VoiceSearch.apk','dist\install.bat','dist\tv-setup.sh','dist\tv-settings.ps1','dist\restore-defaults.sh','dist\README.txt'" >> logs\release.log 2>&1
 if errorlevel 1 goto fail
 > logs\release.status echo 0
 for %%F in (dist\VoiceSearch.apk) do echo RELEASE OK: dist\VoiceSearch-installer.zip - APK %%~zF bytes

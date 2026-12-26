@@ -19,13 +19,23 @@ INSTALL (on a Windows 10 / 11 computer on the same network as the TV)
 2. Double-click install.bat   (the installer's language follows Windows).
 3. Type the TV's IP address. On the first connection the TV may ask "Allow USB debugging?" -
    tick "Always allow" and press OK.
-4. Paste your Groq key. For Deepgram or OpenAI leave it empty and enter the key later on the TV
-   (Settings - Speech to text: first the Provider, then its key).
-5. When you see "SETUP COMPLETE", press the assistant key on the remote.
+4. Answer the questions (Enter takes the recommended answer): the speech service, the model and the
+   API key. The key stays hidden and is tried right away. The other keys are optional.
+5. When you see "SETUP COMPLETE", the app is ready: press the assistant key on the remote.
+
+WITHOUT A COMPUTER (version 0.3.0 and later)
+Install VoiceSearch.apk on the TV (for example from a USB stick), open the app, and choose
+Status - Set up on this TV. Then: Enter keys from your phone.
+
+UPDATES
+In the app: Status - Check for updates. Settings, keys and the assistant key stay.
 
 UPDATING FROM VERSION 0.1.x
 The signature changed, so remove the old version first: install.bat uninstall
 Then run install.bat. The app's settings are lost, so have your API keys at hand.
+
+CHANGE THE SERVICE, MODEL OR KEYS LATER
+From a command prompt: install.bat settings
 
 UNDO / GO BACK
 From a command prompt: install.bat uninstall

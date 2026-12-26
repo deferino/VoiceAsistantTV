@@ -4,6 +4,7 @@ rem  Voice Search (STT) - Android TV installer (Windows 10 / 11)
 rem
 rem  Usage:
 rem    install.bat             install or update (double-click is enough)
+rem    install.bat settings    only the questions: service, model and API keys of an installed app
 rem    install.bat uninstall   restore the previous assistant settings and remove the app
 rem    install.bat auto        unattended: asks nothing (needs tv.txt or VT_TV)
 rem
@@ -13,13 +14,15 @@ rem
 rem  What it does: connects to the TV over adb, installs the APK, grants the
 rem  microphone permission and makes the app the default assistant + speech
 rem  recognition + accessibility service (the remote's assistant key then opens
-rem  this app). Optionally sends your Groq API key to the TV as well.
+rem  this app). Then it asks for the speech service, the model and the API keys, tries the
+rem  keys and sends them to the TV, so that the app is ready to use (tv-settings.ps1).
 rem
 rem  Required files next to this one (or under scripts\):
-rem  VoiceSearch.apk, tv-setup.sh, restore-defaults.sh
+rem  VoiceSearch.apk, tv-setup.sh, tv-settings.ps1, restore-defaults.sh
 rem
 rem  Optional environment variables:
 rem    VT_TV=192.168.1.50:5555   VT_APK=C:\path\app.apk   VT_KEY=gsk_...
+rem  Optional file: config.json with any of the app's settings, used instead of the questions
 rem
 rem  Exit codes: 0 ok, 3 file missing, 4 TV address missing/invalid,
 rem  5 no adb, 6 cannot connect to the TV, 7 install failed
@@ -50,6 +53,7 @@ goto args
 if "%~1"=="" goto argsdone
 if /i "%~1"=="auto" set "AUTO=1"
 if /i "%~1"=="uninstall" set "MODE=uninstall"
+if /i "%~1"=="settings" set "MODE=settings"
 shift
 goto args
 :argsdone
@@ -94,12 +98,16 @@ rem ---------------------------------------------------------------- files
 set "SETUPSH="
 if exist "%~dp0tv-setup.sh" set "SETUPSH=%~dp0tv-setup.sh"
 if not defined SETUPSH if exist "%~dp0scripts\tv-setup.sh" set "SETUPSH=%~dp0scripts\tv-setup.sh"
+set "SETTINGSPS="
+if exist "%~dp0tv-settings.ps1" set "SETTINGSPS=%~dp0tv-settings.ps1"
+if not defined SETTINGSPS if exist "%~dp0scripts\tv-settings.ps1" set "SETTINGSPS=%~dp0scripts\tv-settings.ps1"
 set "RESTORESH="
 if exist "%~dp0restore-defaults.sh" set "RESTORESH=%~dp0restore-defaults.sh"
 if not defined RESTORESH if exist "%~dp0scripts\restore-defaults.sh" set "RESTORESH=%~dp0scripts\restore-defaults.sh"
 
 set "APKF="
-if "%MODE%"=="uninstall" goto apkdone
+if not defined SETTINGSPS if not "%MODE%"=="uninstall" goto nosettings
+if not "%MODE%"=="install" goto apkdone
 if defined VT_APK if exist "%VT_APK%" set "APKF=%VT_APK%"
 if not defined APKF if exist "%~dp0VoiceSearch.apk" set "APKF=%~dp0VoiceSearch.apk"
 if not defined APKF for %%F in ("%~dp0*.apk") do if not defined APKF set "APKF=%%~fF"
@@ -183,18 +191,19 @@ goto :eof
 echo        %M_connected%
 if "%MODE%"=="uninstall" goto uninst
 
-rem ---------------------------------------------------------------- 4) API key question
-set "KEYIN="
-if defined VT_KEY goto keyasked
-if "%AUTO%"=="1" goto keyasked
-echo.
-echo  %M_key1%
-echo  %M_key2%
-set /p "KEYIN=%M_key_prompt%"
-if defined KEYIN set "VT_KEY=%KEYIN:"=%"
-:keyasked
+rem Is the app on the TV already? Then its settings can stay as they are.
+set "WARGS="
+"%ADB%" -s %TV% shell pm path %PKG% < nul > "%TMPF%" 2>&1
+findstr /b /c:"package:" "%TMPF%" >nul 2>&1
+if not errorlevel 1 set "WARGS=-Update"
+if not "%MODE%"=="settings" goto doinstall
+if not defined WARGS goto notinstalled
+rem "settings" is a request to change them: do not offer to keep them.
+set "WARGS=-Update -Reset"
+goto dosettings
 
-rem ---------------------------------------------------------------- 5) install
+rem ---------------------------------------------------------------- 4) install
+:doinstall
 echo.
 echo  %M_installing%
 "%ADB%" -s %TV% install -r -g "%APKF%" > "%TMPF%" 2>&1
@@ -206,7 +215,7 @@ echo        %M_installed%
 echo.
 echo  %M_assist_setup%
 "%ADB%" -s %TV% push "%SETUPSH%" /data/local/tmp/vt-setup.sh >> "%LOG%" 2>&1
-"%ADB%" -s %TV% shell "tr -d '\r' < /data/local/tmp/vt-setup.sh > /data/local/tmp/vt-setup2.sh; sh /data/local/tmp/vt-setup2.sh" > "%TMPF%" 2>&1
+"%ADB%" -s %TV% shell "tr -d '\r' < /data/local/tmp/vt-setup.sh > /data/local/tmp/vt-setup2.sh; sh /data/local/tmp/vt-setup2.sh" < nul > "%TMPF%" 2>&1
 type "%TMPF%" >> "%LOG%"
 set "SETUPOK=0"
 findstr /c:"STATUS: assistant service connected" "%TMPF%" >nul 2>&1
@@ -214,21 +223,22 @@ if not errorlevel 1 set "SETUPOK=1"
 if "%SETUPOK%"=="1" echo        %M_assist_ok%
 if not "%SETUPOK%"=="1" echo        %M_assist_warn%
 
+rem ---------------------------------------------------------------- 5) settings
+:dosettings
 echo.
 echo  %M_settings%
-rem Key: typed / VT_KEY / config.json in the installer folder. Only PowerShell handles the value (it never enters cmd).
-set "VT_ADB=%ADB%"
-powershell -NoProfile -ExecutionPolicy Bypass -Command "$k=$env:VT_KEY; if(-not $k -and (Test-Path 'config.json')){try{$k=(Get-Content -Raw -Encoding UTF8 'config.json'|ConvertFrom-Json).apiKey}catch{}}; if(-not $k){exit 3}; $k=$k.Trim(); if($k -notmatch '^[A-Za-z0-9_.-]{8,200}$'){exit 2}; $o=(& $env:VT_ADB -s $env:VT_TV shell am broadcast --include-stopped-packages -n com.voiceasistanttv.stt/.ConfigReceiver -a com.voiceasistanttv.stt.CONFIG --es apiKey $k 2>&1) | Out-String; Add-Content -Path 'install.log' -Value $o; if($o -match 'result=1'){exit 0}else{exit 4}"
+rem VT_KEY / config.json in this folder / questions. Only PowerShell handles the keys (they never enter cmd) and nothing logs them.
+if "%AUTO%"=="1" set "WARGS=%WARGS% -Auto"
+powershell -NoProfile -ExecutionPolicy Bypass -File "%SETTINGSPS%" -Adb "%ADB%" -Tv "%TV%" -Lang %L% %WARGS%
 set "KRC=%ERRORLEVEL%"
 set "VT_KEY="
->> "%LOG%" echo key step: %KRC%
-if "%KRC%"=="0" echo        %M_key_ok%
-if "%KRC%"=="3" echo        %M_key_none%
-if "%KRC%"=="2" echo        %M_key_bad%
-if "%KRC%"=="4" echo        %M_key_fail%
+>> "%LOG%" echo settings step: %KRC%
+if "%KRC%"=="3" echo        %M_set_same%
+if "%KRC%"=="1" echo        %M_set_fail%
+if "%MODE%"=="settings" set "M_done=%M_sdone%"
 
 rem NOTE: do NOT use "am force-stop". If the assistant/recognition service is stopped, Android reverts the assignment to Google.
-"%ADB%" -s %TV% shell am start -n %PKG%/.MainActivity >> "%LOG%" 2>&1
+"%ADB%" -s %TV% shell am start -n %PKG%/.MainActivity < nul >> "%LOG%" 2>&1
 
 echo.
 echo  ==============================================
@@ -286,6 +296,18 @@ goto end
 set "RC=3"
 echo.
 echo  %M_nosetup%
+goto end
+
+:nosettings
+set "RC=3"
+echo.
+echo  %M_nosettings%
+goto end
+
+:notinstalled
+set "RC=3"
+echo.
+echo  %M_notinst%
 goto end
 
 :notv
@@ -349,21 +371,19 @@ set "M_unauth1=TV'nin ekraninda 'USB hata ayiklamaya izin verilsin mi?' penceres
 set "M_unauth2='Bu bilgisayardan her zaman izin ver' kutusunu isaretle, sonra Tamam'a bas."
 set "M_unauth3=Bekliyorum..."
 set "M_connected=Baglandi."
-set "M_key1=Groq API anahtarin (ucretsiz: https://console.groq.com/keys) varsa simdi yapistir."
-set "M_key2=Bos birakirsan atlanir; anahtari sonra uygulamanin Ayarlar ekranindan da girebilirsin."
-set "M_key_prompt=  Anahtar (gsk_...): "
 set "M_installing=[3/5] Uygulama kuruluyor..."
 set "M_installed=Kuruldu."
 set "M_assist_setup=[4/5] Asistan tusu ve izinler ayarlaniyor (yaklasik 15 saniye)..."
 set "M_assist_ok=Asistan tusu bu uygulamaya baglandi."
 set "M_assist_warn=UYARI: asistan servisine baglanilamadi. TV'yi yeniden baslatip install.bat'i tekrar calistir."
-set "M_settings=[5/5] Ayarlar..."
-set "M_key_ok=API anahtari TV'ye aktarildi."
-set "M_key_none=API anahtari girilmedi (uygulamada Ayarlar - Anahtar bolumunden girebilirsin)."
-set "M_key_bad=UYARI: anahtarda gecersiz karakter var, aktarilmadi. Uygulamadan elle gir."
-set "M_key_fail=UYARI: anahtar aktarilamadi. Uygulamadan elle gir (Ayarlar)."
+set "M_settings=[5/5] Uygulamanin ayarlari..."
+set "M_set_same=Ayarlar degistirilmedi. (Sonra degistirmek icin: install.bat settings)"
+set "M_set_fail=UYARI: ayar sorulari calistirilamadi. Ayarlari TV'de uygulamadan gir."
+set "M_nosettings=tv-settings.ps1 bulunamadi. Zip'in tamamini ayni klasore cikardigindan emin ol."
+set "M_notinst=Uygulama bu TV'de kurulu degil. Once install.bat'i calistir."
 set "M_done=KURULUM TAMAM"
-set "M_done1= 1) TV'de Ayarlar ekrani acildi: 'Baglantiyi test et' ile anahtarini dene."
+set "M_sdone=AYARLAR TAMAM"
+set "M_done1= 1) TV'de Ayarlar ekrani acildi. 'Baglantiyi test et' ile son bir kez deneyebilirsin."
 set "M_done2= 2) Kumandadaki ASISTAN / MIKROFON tusuna bas ve konus."
 set "M_done3= 3) Eski haline donmek icin: install.bat uninstall"
 set "M_detail=Ayrinti:"
@@ -407,21 +427,19 @@ set "M_unauth1=A 'Allow USB debugging?' prompt should appear on the TV screen."
 set "M_unauth2=Tick 'Always allow from this computer', then press OK."
 set "M_unauth3=Waiting..."
 set "M_connected=Connected."
-set "M_key1=If you have a Groq API key (free: https://console.groq.com/keys), paste it now."
-set "M_key2=Leave it empty to skip; you can also enter it later in the app's Settings screen."
-set "M_key_prompt=  API key (gsk_...): "
 set "M_installing=[3/5] Installing the app..."
 set "M_installed=Installed."
 set "M_assist_setup=[4/5] Setting up the assistant key and permissions (about 15 seconds)..."
 set "M_assist_ok=The assistant key is now linked to this app."
 set "M_assist_warn=WARNING: could not link the assistant service. Restart the TV and run install.bat again."
-set "M_settings=[5/5] Settings..."
-set "M_key_ok=API key was sent to the TV."
-set "M_key_none=No API key entered (you can enter it in the app under Settings - API key)."
-set "M_key_bad=WARNING: the key contains invalid characters and was not sent. Enter it in the app."
-set "M_key_fail=WARNING: could not send the key. Enter it in the app (Settings)."
+set "M_settings=[5/5] Settings of the app..."
+set "M_set_same=The settings were not changed. (To change them later: install.bat settings)"
+set "M_set_fail=WARNING: the settings questions could not run. Enter the settings on the TV, in the app."
+set "M_nosettings=tv-settings.ps1 not found. Make sure you extracted the whole zip into one folder."
+set "M_notinst=The app is not installed on this TV. Run install.bat first."
 set "M_done=SETUP COMPLETE"
-set "M_done1= 1) The app's Settings screen opened on the TV: try your key with 'Test the connection'."
+set "M_sdone=SETTINGS DONE"
+set "M_done1= 1) The Settings screen is open on the TV. 'Test the connection' tries everything once more."
 set "M_done2= 2) Press the ASSISTANT / MICROPHONE key on the remote and speak."
 set "M_done3= 3) To undo everything: install.bat uninstall"
 set "M_detail=Details:"

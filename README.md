@@ -2,7 +2,7 @@
 
 **English** · [Türkçe](README.tr.md)
 
-![License: GPL-3.0](https://img.shields.io/badge/license-GPL--3.0-blue) ![Android TV](https://img.shields.io/badge/Android%20TV-6.0%2B-green) ![APK](https://img.shields.io/badge/APK-~250%20KB-lightgrey)
+![License: GPL-3.0](https://img.shields.io/badge/license-GPL--3.0-blue) ![Android TV](https://img.shields.io/badge/Android%20TV-6.0%2B-green) ![APK](https://img.shields.io/badge/APK-~290%20KB-lightgrey)
 
 A small Android TV app that takes over the remote's **assistant / microphone key**: you speak, the audio is transcribed by a
 cloud speech-to-text API (Groq `whisper-large-v3-turbo` by default; Deepgram Nova-3 or any OpenAI-compatible endpoint works too), and the text is
@@ -50,7 +50,7 @@ It also:
 - types what you say into the focused text field
 - corrects mis-heard song, artist and film names with a language model (optional, not always right)
 - lets you choose the speech service: Groq, Deepgram, OpenAI or your own server
-- stays small: about 250 KB, no third-party libraries, no ads, no tracking, and the microphone is only open while you speak
+- stays small: about 290 KB, no third-party libraries, no ads, no tracking, and the microphone is only open while you speak
 
 **All commands and details: [docs/FEATURES.md](docs/FEATURES.md)**
 
@@ -59,7 +59,7 @@ It also:
 - **An Android TV device** (Android 6.0 or newer) whose remote has an assistant / microphone key
 - **An API key for speech recognition.** The app does not understand speech without one. Groq has a free plan ([get a key](https://console.groq.com/keys)); Deepgram ([get a key](https://console.deepgram.com)) and
   OpenAI work too. Only your own server can do without a key.
-- **A Windows computer** on the same network, once, for the installation (or adb, see [Manual commands](#manual-commands-if-you-prefer-not-to-use-the-scripts))
+- **For the installation:** either a Windows computer on the same network, once ([Quick install](#quick-install-windows--recommended)), or only the TV and a phone ([Install without a computer](#install-without-a-computer)).
 - **To open what you find:** [SmartTube](https://github.com/yuliskov/SmartTube) for videos, [Nuvio](https://github.com/NuvioMedia/NuvioTV) for movies and series, Spotify or [BitChord](https://github.com/kushagrasinghx/BitChord) for music.
   They are separate apps that you install yourself.
 
@@ -79,15 +79,17 @@ It also:
    Then Developer options → turn **USB debugging** (and **Network debugging**, if present) *ON*. Note the TV's IP address (Settings → Network & Internet).
 3. Double-click **`install.bat`** (the installer's language follows Windows) and enter the TV's IP address. On the first
    connection the TV asks "Allow USB debugging?" — choose **Always allow**. (The computer and the TV must be on the same router.)
-4. Paste your Groq API key ([get a free key](https://console.groq.com/keys)). Speech recognition needs a key: if you leave this empty, or want to use Deepgram or OpenAI,
-   enter it afterwards on the TV (Settings › Speech to text: first the *Provider*, then its key).
-5. When you see "SETUP COMPLETE", press the **assistant / microphone key** on the remote and speak.
+4. Answer the questions, Enter takes the recommended answer: which **speech service** (Groq, Deepgram, OpenAI or your own server), which **model**, its **API key**, and whether mis-heard names should be corrected.
+   Weather city, TMDB, YouTube, Spotify and MusicLink keys are optional. Keys stay hidden while you paste them and are tried right away, so a wrong one is noticed before you leave the computer.
+5. When you see "SETUP COMPLETE", the app is ready: press the **assistant / microphone key** on the remote and speak.
 
 `install.bat` does this: offers to download adb from Google's official address if needed → connects to the TV → installs (or updates) the APK →
-grants the microphone permission → sets the app as default assistant, speech-recognition and accessibility service → (optionally) sends the API
-key to the TV → opens the Settings screen. Log: `install.log`. To undo: `install.bat uninstall` (restores the previous assistant settings and removes the app).
+grants the microphone permission → sets the app as default assistant, speech-recognition and accessibility service → asks for the service, model and API keys,
+tries the keys and sends them to the TV → opens the Settings screen. Log: `install.log`. To undo: `install.bat uninstall` (restores the previous assistant settings and removes the app).
 
-- Unattended: `install.bat auto` (the TV address must be in `tv.txt` or the `VT_TV` environment variable; `VT_KEY` for the API key).
+- **Change the service, model or keys later:** `install.bat settings` asks the same questions again without installing anything. When you update the app, its settings stay as they are unless you choose otherwise.
+- Unattended: `install.bat auto` (the TV address must be in `tv.txt` or the `VT_TV` environment variable). Settings come from a `config.json` next to `install.bat` (`{"provider": "deepgram", "deepgramKey": "…", "groqKey": "…"}`),
+  or a single Groq key from `VT_KEY`.
 - Force the installer language with `VT_LANG=en` or `VT_LANG=tr`.
 - If the installer fails, read `install.log`. Most common causes: debugging is off on the TV, a wrong IP, or the TV's permission prompt was not accepted.
 - The API key is sent over adb to the app's internal settings receiver (`ConfigReceiver`); it requires `android.permission.DUMP`, so only adb/shell can send it
@@ -97,6 +99,26 @@ key to the TV → opens the Settings screen. Log: `install.log`. To undo: `insta
 - **Checking the download:** from 0.2.0 on, the APK in the release is signed with the certificate whose SHA-256 is
   `daca6da8e579b715eb77334c4d76154ac95acd4293f7368df66e6bfada03929a`. `apksigner verify --print-certs VoiceSearch.apk` (Android SDK build-tools) shows it.
 - If you don't want to trust a prebuilt APK, build it yourself (`scripts\release.bat` → `dist\`, signed with your computer's debug key; `scripts\sign-release.ps1` signs with your own release key).
+
+## Install without a computer
+
+The app can set itself up: it signs in to the TV's own adb from the inside and runs the same setup script as `install.bat`.
+
+1. **On the TV:** turn on **USB debugging** (and **Network debugging**, if present) as in step 2 above.
+2. Get **`VoiceSearch.apk`** from the [Releases](../../releases) page onto the TV, for example with the *Downloader* app or a USB stick and a file manager, and install it. (Releases before 0.3.0 have only the zip.)
+3. Open the app → **Status** → *Set up on this TV* → **Start**. The TV asks "Allow USB debugging?" — choose **Allow**. About 15 seconds later the microphone permission, the assistant key,
+   the speech recognition and the typing service are set.
+4. *Enter keys from your phone*: the TV shows a QR code. Scan it with the camera of a phone in the same network (or open the address shown and type the code), choose the service and model and paste the API key. Groq, Deepgram and OpenAI keys are tried before anything is saved.
+5. You can turn USB debugging off again.
+
+- It works on TVs whose debugging listens on network port 5555. TVs that only offer *Wireless debugging* with a pairing code need `install.bat`.
+- The key for the adb connection is made for this one setup, kept only in memory and never stored. adb gives far-reaching rights on the TV, so the app uses it only for this script, which you can read: [`scripts/tv-setup.sh`](scripts/tv-setup.sh).
+- The page for the phone exists only while its panel is open on the TV; it closes after saving, after five wrong codes, and when you leave the app. It is plain HTTP, so the key crosses **your home network** unencrypted. If you don't want that, type the key with the remote or use `install.bat`.
+
+## Updates
+
+**Status** → *Check for updates* asks GitHub for the newest release, shows what is new and installs it over the app after you confirm. Settings, API keys, permissions and the assistant key stay; neither adb nor a computer is needed.
+The app never looks for updates by itself. Android asks once whether this app may install apps. An installation with a different signature (0.1.x or your own build) cannot be updated this way.
 
 ## Build from source (developers)
 
@@ -170,7 +192,8 @@ It uses `POST {address}/audio/transcriptions` (OpenAI compatible) or Deepgram's 
 - **Voice commands for music, volume, the timer and opening apps** are handled on the TV: nothing besides the transcription request leaves the device for them. The list of installed apps is read locally (it is only used to match what you said) and is never sent anywhere.
 - **Connection warm-up**: when listening starts, the app sends empty `HEAD` requests to the speech server, Groq (for smart correction) and the search servers (YouTube, TMDB) so results arrive faster. If Spotify is your music app and a song-lookup key is set, the same is done for the lookup servers (Apple's iTunes Search + MusicLink, or the Spotify Web API). They contain no speech or personal data; the servers only see that a connection was made (your IP address).
 - The **accessibility service** doesn't read or record screen content; after you speak it only finds the focused text field and types the text there. It is also used to press *Home* once (when Spotify's own player screen opens over a `spotify` command; can be turned off in Settings › Music).
-- API keys are kept only in the app's settings on the TV (not embedded in the APK, not logged).
+- **Updates:** only when you choose *Check for updates*, the app asks `api.github.com` for the newest release and downloads it from GitHub. Nothing about you or the TV is sent beyond what any web request shows (your IP address).
+- API keys are kept only in the app's settings on the TV (not embedded in the APK, not logged). The installer sends each key only to the service it belongs to (one small request to try it) and to your TV; it does not save or log them.
 - No analytics, ads or tracking.
 
 ## Credits
@@ -182,7 +205,7 @@ It uses `POST {address}/audio/transcriptions` (OpenAI compatible) or Deepgram's 
 
 ## Performance
 
-- The release APK is about **250 KB** (both languages included) (R8 + resource shrinking). No third-party libraries — only the Android framework.
+- The release APK is about **290 KB** (both languages included) (R8 + resource shrinking). No third-party libraries — only the Android framework.
 - While you speak, connections to the search servers (and, for Spotify songs, the song-lookup servers) are warmed up in the background (DNS + TLS, ~0.5 s). When speech ends, the searches use ready connections: in my measurement (TCL TV, my own network) a movie search returned in ~40 ms with a warm connection; a cold first request can take hundreds of ms to a few seconds. Results depend on your network.
 - **Early transcription**: after about half a second of silence the clip is already sent to the speech API while the app keeps listening. If you stay quiet, that answer is used (about 0.6 s faster than waiting out the full silence); if you speak again it is thrown away and the full phrase is sent at the end. The silence length setting still decides when listening ends.
 - **Music command speed**: if you used a music command (BitChord or Spotify) in the last two hours, the app connects to that app's media service while you are still speaking (this also starts the app if it was closed), so the request goes out the moment the words are recognized. On my TV a BitChord song starts about 1 s after the command is sent.
@@ -218,6 +241,11 @@ app/src/main/java/com/voiceasistanttv/stt/
   CloudRecognitionService.kt  SpeechRecognizer service
   InjectorService.kt      typing into the focused field (accessibility)
   MainActivity.kt         remote-friendly settings screen (sections on the left, settings on the right)
+  SelfSetup.kt            "Set up on this TV": runs scripts/tv-setup.sh through the TV's own adb
+  AdbClient.kt            the small adb client for it (127.0.0.1 only)
+  PhoneSetup.kt           "Enter keys from your phone": the page on the home network
+  QrCode.kt               the QR code for that page (own small encoder, no library)
+  Updater.kt              "Check for updates": GitHub release, download, checks, Android's installer
   Panels.kt               side panels of the settings screen (choices, check list, text input, messages)
   KeyTestActivity.kt      remote key test
   Config.kt               all settings (SharedPreferences), presets of the speech providers, import of config.json
@@ -231,10 +259,11 @@ app/src/main/res/values-tr/strings.xml   Turkish strings
 README.tr.md              README in Turkish
 docs/FEATURES.md          every command and feature in detail
 docs/img/                 README screenshots
-install.bat               end-user installer (adb + APK + assistant assignment; `install.bat uninstall` to undo; English/Turkish messages)
+install.bat               end-user installer (adb + APK + assistant assignment; `install.bat settings` for the questions only, `install.bat uninstall` to undo; English/Turkish messages)
 scripts/                  all (build+install+test) / update / build / install / setup / restore / logcat / keys / diag / shot (TV screenshot)
+scripts/tv-settings.ps1   the installer's questions: service, model, API keys (tries them, sends them to the TV)
 scripts/release.bat       release APK + dist\VoiceSearch-installer.zip, signed with the debug key
-scripts/sign-release.ps1  the same package signed with your release key (the one to upload to GitHub Releases); creates the key on the first run
+scripts/sign-release.ps1  the same package signed with your release key; creates the key on the first run. Upload both dist\VoiceSearch-installer.zip and dist\VoiceSearch.apk to GitHub Releases (the updater looks for the APK)
 ```
 
 ## License

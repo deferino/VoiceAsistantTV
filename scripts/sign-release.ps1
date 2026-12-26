@@ -36,6 +36,6 @@ Say 'İmzalanıyor: anahtar parolasını yaz (görünmez).' 'Signing: type the k
 if ($LASTEXITCODE -ne 0) { Remove-Item $apk; Say 'İmzalanamadı (parola yanlış olabilir). Betiği yeniden çalıştır.' 'Signing failed (wrong password?). Run the script again.'; exit 4 }
 $cert = & $signer.FullName verify --print-certs $apk
 if ($LASTEXITCODE -ne 0 -or "$cert" -match 'CN=Android Debug') { Remove-Item $apk; Say 'İmza doğrulanamadı.' 'The signature could not be verified.'; exit 5 }
-Compress-Archive -DestinationPath $zip -Path $apk, "$root\dist\install.bat", "$root\dist\tv-setup.sh", "$root\dist\restore-defaults.sh", "$root\dist\README.txt"
+Compress-Archive -DestinationPath $zip -Path $apk, "$root\dist\install.bat", "$root\dist\tv-setup.sh", "$root\dist\tv-settings.ps1", "$root\dist\restore-defaults.sh", "$root\dist\README.txt"
 $cert | Where-Object { $_ -match 'certificate (DN|SHA-256)' }
 Say "TAMAM: dist\VoiceSearch-installer.zip imzalandı ($((Get-Item $zip).Length) bayt)." 'DONE: the signed package is ready for GitHub Releases.'

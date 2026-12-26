@@ -64,6 +64,31 @@ class MarkView(ctx: Context, private val round: Boolean) : View(ctx) {
     }
 }
 
+/** A [QrCode] on white, with the white margin that cameras need. Every module covers the same number of whole pixels. */
+class QrView(ctx: Context, text: String, private val moduleDp: Float) : View(ctx) {
+    private val modules = QrCode.encode(text)
+    private val p = Paint()
+    private val step get() = Math.round(moduleDp * resources.displayMetrics.density)
+
+    override fun onMeasure(w: Int, h: Int) = ((QrCode.SIZE + 2 * MARGIN) * step).let { setMeasuredDimension(it, it) }
+
+    override fun onDraw(c: Canvas) {
+        p.color = Color.WHITE
+        c.drawRect(0f, 0f, width.toFloat(), height.toFloat(), p)
+        p.color = Color.BLACK
+        for (row in 0 until QrCode.SIZE) for (col in 0 until QrCode.SIZE) {
+            if (!modules[row][col]) continue
+            val x = ((col + MARGIN) * step).toFloat()
+            val y = ((row + MARGIN) * step).toFloat()
+            c.drawRect(x, y, x + step, y + step, p)
+        }
+    }
+
+    private companion object {
+        const val MARGIN = 4
+    }
+}
+
 /** Dialogs of the settings screen: a panel that slides in from the right edge. Back closes it without a change. */
 object Panels {
     private const val PANEL_DP = 420
@@ -196,12 +221,20 @@ object Panels {
         s.body.getChildAt(0)?.requestFocus()
     }
 
-    fun message(act: Activity, title: String, text: String) {
+    fun message(act: Activity, title: String, text: String) = ask(act, title, text, listOf(Lang.s(R.string.btn_ok) to {}))
+
+    /** A text with one or more buttons; the first one is focused. Every button closes the panel. */
+    fun ask(act: Activity, title: String, text: String, buttons: List<Pair<String, () -> Unit>>) {
         val s = shell(act, title)
         s.body.addView(messageText(act, text))
-        val ok = s.button(act, Lang.s(R.string.btn_ok)) { s.dialog.dismiss() }
+        val views = buttons.map { (label, onPick) ->
+            s.button(act, label) {
+                s.dialog.dismiss()
+                onPick()
+            }
+        }
         s.dialog.show()
-        ok.requestFocus()
+        views[0].requestFocus()
     }
 
     private fun messageText(act: Activity, text: String): TextView {
@@ -212,13 +245,41 @@ object Panels {
         return t
     }
 
-    /** "Working..." panel that Back does not close; the caller dismisses it. */
-    fun busy(act: Activity, title: String, text: String): Dialog {
+    /** A panel whose text changes while something is going on. */
+    class Progress(private val dialog: Dialog, private val view: TextView) {
+        fun text(text: String) {
+            view.text = text
+        }
+
+        fun dismiss() = dialog.dismiss()
+    }
+
+    /** A picture between two texts; stays until the user or the caller closes it, and the screen does not go dark meanwhile. */
+    fun picture(act: Activity, title: String, above: String, picture: View, below: CharSequence, onClosed: () -> Unit): Progress {
         val s = shell(act, title)
-        s.body.addView(messageText(act, text))
+        s.body.addView(messageText(act, above))
+        s.body.addView(picture, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply {
+            setMargins(act.dp(14), act.dp(10), act.dp(14), act.dp(10))
+        })
+        val view = messageText(act, "")
+        view.text = below
+        s.body.addView(view)
+        val close = s.button(act, Lang.s(R.string.btn_close)) { s.dialog.dismiss() }
+        s.dialog.window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        s.dialog.setOnDismissListener { onClosed() }
+        s.dialog.show()
+        close.requestFocus()
+        return Progress(s.dialog, view)
+    }
+
+    /** "Working..." panel that Back does not close; the caller dismisses it. */
+    fun busy(act: Activity, title: String, text: String): Progress {
+        val s = shell(act, title)
+        val view = messageText(act, text)
+        s.body.addView(view)
         s.dialog.setCancelable(false)
         s.dialog.show()
-        return s.dialog
+        return Progress(s.dialog, view)
     }
 
     fun input(act: Activity, title: String, initial: String, secret: Boolean, onSave: (String) -> Unit) {

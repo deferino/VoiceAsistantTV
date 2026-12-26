@@ -4,6 +4,8 @@
 
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- "Check for updates" hands the new version to Android's installer, which asks the user. -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <!-- Android 11+: needed to be able to query the microphone permission of the app that calls the RecognitionService
          (the same solution as in Sayboard). Suitable for personal / sideloaded use. -->
     <uses-permission
@@ -125,6 +127,15 @@
         <receiver
             android:name=".SleepTimerReceiver"
             android:exported="false" />
+
+        <!-- Result of an update from the settings screen (only Android's installer has the intent), and the notice afterwards. -->
+        <receiver
+            android:name=".UpdateReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
 
         <!-- Accessibility service that writes the transcribed text into the focused text field (optional) -->
         <service

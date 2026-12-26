@@ -2,7 +2,7 @@
 
 [English](README.md) · **Türkçe**
 
-![Lisans: GPL-3.0](https://img.shields.io/badge/lisans-GPL--3.0-blue) ![Android TV](https://img.shields.io/badge/Android%20TV-6.0%2B-green) ![APK](https://img.shields.io/badge/APK-~250%20KB-lightgrey)
+![Lisans: GPL-3.0](https://img.shields.io/badge/lisans-GPL--3.0-blue) ![Android TV](https://img.shields.io/badge/Android%20TV-6.0%2B-green) ![APK](https://img.shields.io/badge/APK-~290%20KB-lightgrey)
 
 Kumandadaki **asistan / mikrofon tuşunu** devralan küçük bir Android TV uygulaması. Tuşa basıp konuşursun; sesin bir konuşma tanıma servisinde (varsayılan Groq; Deepgram, OpenAI veya
 kendi sunucun da olur) yazıya çevrilir. Yazı odaktaki alana yazılır, **SmartTube** ve **Nuvio**'da aranır ya da hava durumu sorduysan **hava durumu paneli** açılır.
@@ -35,7 +35,7 @@ Ayrıca:
 
 - Söylediğini odaktaki metin alanına yazar.
 - Yanlış anlaşılan şarkı, sanatçı ve film adlarını bir dil modeliyle düzeltir ("spotifayda evril lavin kompilikeytıd çal" → "Spotify Avril Lavigne Complicated çal"). İsteğe bağlıdır ve her zaman doğru bilmez.
-- Yaklaşık 250 KB'tır; üçüncü taraf kütüphane, reklam ve takip içermez. Mikrofon yalnızca konuşurken açıktır.
+- Yaklaşık 290 KB'tır; üçüncü taraf kütüphane, reklam ve takip içermez. Mikrofon yalnızca konuşurken açıktır.
 
 Bütün komutlar ve ayrıntılar (İngilizce): [docs/FEATURES.md](docs/FEATURES.md)
 
@@ -44,7 +44,7 @@ Bütün komutlar ve ayrıntılar (İngilizce): [docs/FEATURES.md](docs/FEATURES.
 - Kumandasında asistan / mikrofon tuşu olan bir **Android TV cihazı** (Android 6.0 veya üstü).
 - **Konuşma tanıma için bir API anahtarı.** Anahtar olmadan uygulama konuşmanı anlayamaz. Groq'un ücretsiz katmanı var ([anahtar al](https://console.groq.com/keys)); Deepgram ([anahtar al](https://console.deepgram.com))
   ve OpenAI da olur. Yalnızca kendi sunucun anahtarsız çalışabilir.
-- Kurulum için bir kez, TV ile aynı ağda bir **Windows bilgisayar**.
+- **Kurulum için:** ya bir kez TV ile aynı ağda bir Windows bilgisayar ([Kurulum](#kurulum-windows)) ya da yalnızca TV ve telefon ([Bilgisayarsız kurulum](#bilgisayarsız-kurulum)).
 - **Bulduklarını açmak için:** videolarda [SmartTube](https://github.com/yuliskov/SmartTube), film ve dizilerde [Nuvio](https://github.com/NuvioMedia/NuvioTV), müzikte Spotify veya [BitChord](https://github.com/kushagrasinghx/BitChord).
   Bunlar ayrı uygulamalardır, kendin kurarsın.
 
@@ -54,14 +54,35 @@ Bütün komutlar ve ayrıntılar (İngilizce): [docs/FEATURES.md](docs/FEATURES.
 2. **TV'de bir kez yapılacak hazırlık:** Ayarlar → Cihaz Tercihleri → Hakkında → *Derleme* (Build) satırında 7 kez OK'a bas (geliştirici modu açılır).
    Sonra Geliştirici seçenekleri → **USB hata ayıklama** (varsa **Ağ hata ayıklama** da) *AÇIK* olsun. TV'nin IP adresini not et (Ayarlar → Ağ ve İnternet).
 3. **`install.bat`** dosyasına çift tıkla ve TV'nin IP adresini yaz. İlk bağlantıda TV "USB hata ayıklamaya izin verilsin mi?" diye sorar: **Her zaman izin ver**'i seç.
-4. Groq API anahtarını yapıştır. Boş bırakırsan ya da Deepgram veya OpenAI kullanacaksan anahtarı sonra TV'de gir (Ayarlar › Konuşma tanıma: önce *Sağlayıcı*, sonra onun anahtarı).
-5. "KURULUM TAMAM" yazısını görünce kumandadaki **asistan / mikrofon tuşuna** bas ve konuş.
+4. Soruları yanıtla (Enter önerileni seçer): hangi **konuşma tanıma servisi** (Groq, Deepgram, OpenAI veya kendi sunucun), hangi **model**, onun **API anahtarı** ve yanlış anlaşılan adlar düzeltilsin mi.
+   Hava durumu şehri ile TMDB, YouTube, Spotify ve MusicLink anahtarları isteğe bağlıdır. Anahtarlar yapıştırırken görünmez ve hemen denenir; yanlışsa o anda öğrenirsin.
+5. "KURULUM TAMAM" yazısını görünce uygulama hazırdır: kumandadaki **asistan / mikrofon tuşuna** bas ve konuş.
 
 - **0.1.x sürümünden güncelleme:** İmza değiştiği için yeni sürüm eskisinin üzerine kurulmaz. Bir kez `install.bat uninstall`, sonra `install.bat` çalıştır. Uygulamanın ayarları silinir, API anahtarların elinin altında olsun.
   Sonraki sürümler üzerine kurulur.
+- **Servisi, modeli veya anahtarları sonradan değiştirme:** `install.bat settings` hiçbir şey kurmadan aynı soruları yeniden sorar. Uygulamayı güncellerken ayarların, sen istemedikçe aynı kalır.
 - **Kaldırma:** `install.bat uninstall` önceki asistan ayarlarını geri yükler ve uygulamayı siler.
 - **İndirdiğini doğrulama:** 0.2.0'dan itibaren yayınlanan APK, SHA-256 özeti `daca6da8e579b715eb77334c4d76154ac95acd4293f7368df66e6bfada03929a` olan sertifikayla imzalıdır.
   `apksigner verify --print-certs VoiceSearch.apk` (Android SDK build-tools) ile görebilirsin.
+
+## Bilgisayarsız kurulum
+
+Uygulama kendini kurabilir: TV'nin kendi adb'sine içeriden bağlanır ve `install.bat` ile aynı kurulum betiğini çalıştırır.
+
+1. **TV'de:** yukarıdaki 2. adımdaki gibi **USB hata ayıklama**yı (varsa **Ağ hata ayıklama**yı da) aç.
+2. [Releases](../../releases) sayfasındaki **`VoiceSearch.apk`** dosyasını TV'ye al (örneğin *Downloader* uygulamasıyla ya da USB bellek ve dosya yöneticisiyle) ve yükle. (0.3.0'dan önceki sürümlerde yalnızca zip var.)
+3. Uygulamayı aç → **Durum** → *Bu TV'de kur* → **Başlat**. TV "USB hata ayıklamaya izin verilsin mi?" diye sorar: **İzin ver**'i seç. Yaklaşık 15 saniyede mikrofon izni, asistan tuşu, konuşma tanıma ve yazma servisi ayarlanır.
+4. *Anahtarları telefondan gir*: TV bir QR kod gösterir. Aynı ağdaki telefonunun kamerasıyla okut (ya da yazan adresi açıp kodu gir), servisi ve modeli seç, API anahtarını yapıştır. Groq, Deepgram ve OpenAI anahtarları kaydedilmeden önce denenir.
+5. Sonra USB hata ayıklamayı kapatabilirsin.
+
+- Hata ayıklaması ağdan 5555 numaralı kapıyı dinleyen TV'lerde çalışır. Yalnızca eşleştirme kodlu *Kablosuz hata ayıklama* sunan TV'ler için `install.bat` gerekir.
+- Bağlantının anahtarı yalnızca o kurulum için üretilir, bellekte durur, hiçbir yere kaydedilmez. adb TV'de geniş yetki verir; uygulama onu yalnızca şu betik için kullanır: [`scripts/tv-setup.sh`](scripts/tv-setup.sh).
+- Telefon sayfası yalnızca TV'deki paneli açıkken vardır; kaydedince, beş yanlış kodda ve uygulamadan çıkınca kapanır. Sayfa şifresizdir (HTTP), yani anahtar **ev ağında** açık gider. İstemezsen anahtarı kumandayla yaz ya da `install.bat` kullan.
+
+## Güncelleme
+
+**Durum** → *Güncellemeleri denetle* GitHub'a en yeni sürümü sorar, yenilikleri gösterir ve sen onaylayınca uygulamanın üzerine kurar. Ayarlar, API anahtarları, izinler ve asistan tuşu kalır; adb de bilgisayar da gerekmez.
+Uygulama kendiliğinden güncelleme aramaz. Android bir kez, bu uygulamanın uygulama yüklemesine izin verip vermediğini sorar. Başka imzalı kurulumlar (0.1.x ya da kendi derlemen) bu yolla güncellenemez.
 
 ## Kumanda
 
@@ -89,7 +110,8 @@ Ayarlar › Konuşma tanıma › *Sağlayıcı* satırından seçilir:
 - **Akıllı düzeltme** açıkken (varsayılan) arama ve müzik cümlelerinin yazısı Groq'a da gider. Ayarlar › Konuşma tanıma bölümünden kapatabilirsin.
 - **Aranan sözcükler** YouTube'a ve Cinemeta / TMDB'ye, hava durumunda yalnızca şehir adı Open-Meteo'ya gider. Spotify şarkı bulma anahtarı girdiysen şarkı sözcükleri Spotify'a ya da Apple iTunes Search ve MusicLink'e gider.
 - Ses, müzik, zamanlayıcı ve uygulama açma komutları TV'de işlenir.
-- **API anahtarları** yalnızca TV'deki uygulama ayarlarında durur; APK'ya gömülmez, günlüğe yazılmaz.
+- **API anahtarları** yalnızca TV'deki uygulama ayarlarında durur; APK'ya gömülmez, günlüğe yazılmaz. Kurulum programı her anahtarı yalnızca ait olduğu servise (denemek için küçük bir istek) ve TV'ne gönderir; kaydetmez.
+- **Güncelleme:** Uygulama yalnızca sen *Güncellemeleri denetle* dediğinde `api.github.com`'a en yeni sürümü sorar ve onu GitHub'dan indirir.
 - **Erişilebilirlik servisi** ekranı okumaz veya kaydetmez; yazıyı odaktaki alana yazar ve gerektiğinde *Ana ekran* tuşuna basar.
 - Reklam, analiz ve takip yoktur.
 
