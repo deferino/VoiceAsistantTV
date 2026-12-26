@@ -5,9 +5,6 @@ import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
-import android.graphics.Typeface
-import android.graphics.drawable.GradientDrawable
-import android.text.TextUtils
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
@@ -137,28 +134,10 @@ class WeatherIconView(ctx: Context, private val kind: WeatherClient.Kind) : View
 
 /** Weather panel cards. kk: scale based on screen height (1.0 at 540 dp height). */
 object WeatherUi {
-    private const val WHITE = 0xFFFFFFFF.toInt()
-    private const val GRAY = 0xFFB8BCC6.toInt()
-    private const val DIM = 0xFF8A8F99.toInt()
-    private const val RAIN_BLUE = 0xFF6DB8F2.toInt()
+    private const val RAIN_BLUE = 0xFF7CC4F5.toInt()
 
-    private fun tv(ctx: Context, t: String, sp: Float, color: Int, bold: Boolean = false, lines: Int = 1): TextView {
-        val v = TextView(ctx)
-        v.text = t
-        v.textSize = sp
-        v.setTextColor(color)
-        v.maxLines = lines
-        v.ellipsize = TextUtils.TruncateAt.END
-        if (bold) v.setTypeface(null, Typeface.BOLD)
-        return v
-    }
-
-    private fun panelBg(ctx: Context, color: Int, radiusDp: Int): GradientDrawable {
-        val g = GradientDrawable()
-        g.setColor(color)
-        g.cornerRadius = ctx.dp(radiusDp).toFloat()
-        return g
-    }
+    private fun tv(ctx: Context, t: String, sp: Float, color: Int, medium: Boolean = false, lines: Int = 1): TextView =
+        ctx.label(t, sp, color, if (medium) MEDIUM else null, lines)
 
     private fun deg(v: Int) = "$v°"
 
@@ -179,7 +158,7 @@ object WeatherUi {
         row.orientation = LinearLayout.HORIZONTAL
         row.gravity = Gravity.CENTER_VERTICAL
         row.setPadding(ctx.dp(18), ctx.dp(5), ctx.dp(22), ctx.dp(5))
-        row.background = panelBg(ctx, 0xFF24242B.toInt(), 14)
+        row.background = ctx.rounded(Ink.SURFACE, 16)
 
         val today = dayOffset <= 0 || d == null
         val code = if (today) r.code else d!!.code
@@ -187,31 +166,32 @@ object WeatherUi {
         val size = ctx.dp((74 * kk).toInt())
         row.addView(WeatherIconView(ctx, WeatherClient.kindOf(code, isDay)), LinearLayout.LayoutParams(size, size))
 
-        val big = tv(ctx, deg(if (today) r.temp else d!!.max), 46f * kk.coerceAtLeast(0.9f), WHITE, true)
+        val big = tv(ctx, deg(if (today) r.temp else d!!.max), 48f * kk.coerceAtLeast(0.9f), Ink.TEXT)
+        big.typeface = LIGHT
         big.setPadding(ctx.dp(14), 0, ctx.dp(22), 0)
         row.addView(big)
 
         val col = LinearLayout(ctx)
         col.orientation = LinearLayout.VERTICAL
         val label = if (today) "" else (Lang.s(if (dayOffset == 1) R.string.wx_tomorrow else R.string.wx_day_after) + " · ")
-        col.addView(tv(ctx, label + WeatherClient.describe(code), 21f, WHITE, true))
+        col.addView(tv(ctx, label + WeatherClient.describe(code), 21f, Ink.TEXT, true))
         if (today) {
-            col.addView(tv(ctx, Lang.s(R.string.wx_now_details, deg(r.feels), Lang.pct(r.humidity), r.wind, Lang.windUnit()), 14.5f, GRAY).apply {
+            col.addView(tv(ctx, Lang.s(R.string.wx_now_details, deg(r.feels), Lang.pct(r.humidity), r.wind, Lang.windUnit()), 14.5f, Ink.DIM).apply {
                 setPadding(0, ctx.dp(2), 0, 0)
             })
             if (d != null) {
-                col.addView(tv(ctx, Lang.s(R.string.wx_hi_lo_rain, deg(d.max), deg(d.min), Lang.pct(d.rain)), 14.5f, GRAY).apply {
+                col.addView(tv(ctx, Lang.s(R.string.wx_hi_lo_rain, deg(d.max), deg(d.min), Lang.pct(d.rain)), 14.5f, Ink.DIM).apply {
                     setPadding(0, ctx.dp(1), 0, 0)
                 })
             }
         } else if (d != null) {
-            col.addView(tv(ctx, Lang.s(R.string.wx_hi_lo, deg(d.max), deg(d.min)), 14.5f, GRAY).apply {
+            col.addView(tv(ctx, Lang.s(R.string.wx_hi_lo, deg(d.max), deg(d.min)), 14.5f, Ink.DIM).apply {
                 setPadding(0, ctx.dp(2), 0, 0)
             })
-            col.addView(tv(ctx, Lang.s(R.string.wx_rain_chance, Lang.pct(d.rain)), 14.5f, GRAY).apply { setPadding(0, ctx.dp(1), 0, 0) })
+            col.addView(tv(ctx, Lang.s(R.string.wx_rain_chance, Lang.pct(d.rain)), 14.5f, Ink.DIM).apply { setPadding(0, ctx.dp(1), 0, 0) })
         }
         if (d != null && d.sunrise.isNotBlank() && d.sunset.isNotBlank()) {
-            col.addView(tv(ctx, Lang.s(R.string.wx_sun, d.sunrise, d.sunset), 13.5f, DIM).apply {
+            col.addView(tv(ctx, Lang.s(R.string.wx_sun, d.sunrise, d.sunset), 13.5f, Ink.FAINT).apply {
                 setPadding(0, ctx.dp(1), 0, 0)
             })
         }
@@ -220,19 +200,19 @@ object WeatherUi {
     }
 
     fun hourCard(ctx: Context, h: WeatherClient.Hour, first: Boolean, kk: Float): View {
-        val w = ctx.dp((66 * kk).toInt())
+        val w = ctx.dp((75 * kk).toInt())
         val c = LinearLayout(ctx)
         c.orientation = LinearLayout.VERTICAL
         c.gravity = Gravity.CENTER_HORIZONTAL
         c.setPadding(ctx.dp(4), ctx.dp(4), ctx.dp(4), ctx.dp(4))
-        c.background = panelBg(ctx, if (first) 0xFF1F4D43.toInt() else 0xFF24242B.toInt(), 10)
-        c.addView(tv(ctx, h.label, 12.5f, if (first) WHITE else GRAY, first).apply { gravity = Gravity.CENTER })
+        c.background = ctx.rounded(if (first) Ink.ACCENT_SOFT else Ink.SURFACE, 12)
+        c.addView(tv(ctx, h.label, 12.5f, if (first) Ink.TEXT else Ink.DIM, first).apply { gravity = Gravity.CENTER })
         val s = ctx.dp((26 * kk).toInt())
         c.addView(
             WeatherIconView(ctx, WeatherClient.kindOf(h.code, h.isDay)),
             LinearLayout.LayoutParams(s, s).apply { setMargins(0, ctx.dp(2), 0, ctx.dp(2)) }
         )
-        c.addView(tv(ctx, deg(h.temp), 15f, WHITE, true).apply { gravity = Gravity.CENTER })
+        c.addView(tv(ctx, deg(h.temp), 15f, Ink.TEXT, true).apply { gravity = Gravity.CENTER })
         c.addView(
             tv(ctx, if (h.rain >= 10) Lang.pct(h.rain) else " ", 11.5f, RAIN_BLUE).apply { gravity = Gravity.CENTER }
         )
@@ -241,19 +221,19 @@ object WeatherUi {
     }
 
     fun dayCard(ctx: Context, d: WeatherClient.Day, index: Int, selected: Boolean, kk: Float): View {
-        val w = ctx.dp((104 * kk).toInt())
+        val w = ctx.dp((111 * kk).toInt())
         val c = LinearLayout(ctx)
         c.orientation = LinearLayout.VERTICAL
         c.gravity = Gravity.CENTER_HORIZONTAL
         c.setPadding(ctx.dp(4), ctx.dp(4), ctx.dp(4), ctx.dp(4))
-        c.background = panelBg(ctx, if (selected) 0xFF1F4D43.toInt() else 0xFF24242B.toInt(), 12)
-        c.addView(tv(ctx, dayName(d.date, index), 14f, if (selected) WHITE else GRAY, true).apply { gravity = Gravity.CENTER })
+        c.background = ctx.rounded(if (selected) Ink.ACCENT_SOFT else Ink.SURFACE, 12)
+        c.addView(tv(ctx, dayName(d.date, index), 14f, if (selected) Ink.TEXT else Ink.DIM, true).apply { gravity = Gravity.CENTER })
         val s = ctx.dp((32 * kk).toInt())
         c.addView(
             WeatherIconView(ctx, WeatherClient.kindOf(d.code, true)),
             LinearLayout.LayoutParams(s, s).apply { setMargins(0, ctx.dp(2), 0, ctx.dp(2)) }
         )
-        c.addView(tv(ctx, "${deg(d.max)}  ${deg(d.min)}", 15f, WHITE, true).apply { gravity = Gravity.CENTER })
+        c.addView(tv(ctx, "${deg(d.max)}  ${deg(d.min)}", 15f, Ink.TEXT, true).apply { gravity = Gravity.CENTER })
         c.addView(
             tv(ctx, if (d.rain >= 10) Lang.pct(d.rain) else " ", 12f, RAIN_BLUE).apply { gravity = Gravity.CENTER }
         )

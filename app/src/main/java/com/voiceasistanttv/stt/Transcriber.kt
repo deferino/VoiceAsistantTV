@@ -45,7 +45,9 @@ class Transcriber(
     /** Debug builds only: instead of the microphone, play saved clips (see [DebugFeed]) to test without speaking. */
     private val debugFeed: String? = null,
     /** null = Config.prompt. The assistant path adds the app names (see Config.assistPrompt). */
-    private val promptOverride: String? = null
+    private val promptOverride: String? = null,
+    /** Correct misheard names in the answer (see [QueryRefiner]); only where the text is searched or routed, not for dictation. */
+    private val refine: Boolean = false
 ) {
     enum class Code { NO_PERMISSION, MIC_UNAVAILABLE, NO_SPEECH, EMPTY, NETWORK, API, CONFIG }
 
@@ -110,10 +112,14 @@ class Transcriber(
     }
 
     /** One speculative request: the clip range it covers and its (later) answer. */
-    private class Spec(val from: Int, val to: Int, val startedAt: Long, val silenceMs: Long) {
+    private class Spec(val from: Int, val to: Int, val startedAt: Long, val silenceMs: Long, val call: SttClient.Call) {
         @Volatile var result: SttClient.Result? = null
         @Volatile var finishedAt = 0L
         @Volatile var stale = false
+
+        /** The answer with corrected names; the request for it runs before [result] is set, hidden in the silence wait. */
+        @Volatile var refined: String? = null
+        @Volatile var refining = false
         var thread: Thread? = null
     }
 
@@ -226,14 +232,20 @@ class Transcriber(
         }
 
         fun startSpec(r: IntArray): Spec {
-            val sp = Spec(r[0], r[1], SystemClock.elapsedRealtime(), silentFrames * 100L)
             val sc = SttClient.Call()
+            val sp = Spec(r[0], r[1], SystemClock.elapsedRealtime(), silentFrames * 100L, sc)
             specCall = sc
             val lang = languageOverride ?: Config.language
             sp.thread = Thread({
                 val wav = Wav.encode(pcm, sp.from, sp.to, SAMPLE_RATE)
-                sp.result = SttClient.transcribe(wav, Config.baseUrl, Config.apiKey, Config.model, lang, promptText, sc)
+                val answer = SttClient.transcribe(wav, Config.baseUrl, Config.sttKey, Config.model, lang, promptText, sc)
                 sp.finishedAt = SystemClock.elapsedRealtime()
+                if (refine && answer is SttClient.Result.Ok && answer.text.isNotBlank() && !isNoise(answer) && !sp.stale) {
+                    sp.refining = true
+                    sp.refined = QueryRefiner.refine(context, answer.text.trim(), sc)
+                    sp.refining = false
+                }
+                sp.result = answer
             }, "VoiceTV-stt-spec").also { it.isDaemon = true; it.start() }
             diag("speculative clip: ${(sp.to - sp.from) * 1000L / SAMPLE_RATE} ms after ${sp.silenceMs} ms of silence")
             return sp
@@ -283,7 +295,10 @@ class Transcriber(
                     silentFrames = 0
                     lastSpeech = n
                     // Speech resumed: the speculative answer no longer covers everything that was said.
-                    spec?.let { it.stale = true }
+                    spec?.let {
+                        it.stale = true
+                        if (it.refining) it.call.cancel()
+                    }
                     spec = null
                     if (!speaking && consecutiveLoud >= 2) {
                         speaking = true
@@ -330,6 +345,7 @@ class Transcriber(
         var res: SttClient.Result? = null
         var sttMs = 0L
         var speculativeUsed = false
+        var refined: String? = null
         val sp = spec
         if (sp != null && !sp.stale) {
             saveDebugClip(pcm, n, routeShort)
@@ -341,6 +357,7 @@ class Transcriber(
                 res = r
                 sttMs = sp.finishedAt - sp.startedAt
                 speculativeUsed = true
+                refined = sp.refined
             } else {
                 diag("speculative request failed, retrying normally")
             }
@@ -360,24 +377,63 @@ class Transcriber(
             val lang = languageOverride ?: Config.language
             val sttStart = SystemClock.elapsedRealtime()
             res = SttClient.transcribe(
-                wav, Config.baseUrl, Config.apiKey, Config.model, lang, promptText, call
+                wav, Config.baseUrl, Config.sttKey, Config.model, lang, promptText, call
             )
             sttMs = SystemClock.elapsedRealtime() - sttStart
         }
         if (cancelled) return
+        if (res is SttClient.Result.Ok && isNoise(res)) {
+            diag("noise: no-speech=${"%.3f".format(java.util.Locale.US, res.noSpeech)}, logprob=${"%.2f".format(java.util.Locale.US, res.logProb)}")
+            fail(l, Code.EMPTY, Lang.s(R.string.err_not_understood))
+            return
+        }
+        if (res is SttClient.Result.Ok && echoOfHint(res)) {
+            // Noise can come back as a sentence of the hint. Without the hint, noise turns into one of Whisper's stock phrases
+            // ("thanks for watching"), while real speech still sounds like the command.
+            val range = clipRange()
+            val plain = SttClient.transcribe(
+                Wav.encode(pcm, range[0], range[1], SAMPLE_RATE), Config.baseUrl, Config.sttKey, Config.model,
+                Lang.code(), "", call
+            )
+            if (cancelled) return
+            if (plain is SttClient.Result.Ok) {
+                val gap = VoiceRoute.soundGap(res.text, plain.text)
+                diag("hint check: gap=${"%.2f".format(java.util.Locale.US, gap)}", " (${res.text.trim()} / ${plain.text.trim()})")
+                val t = WeatherQuery.norm(plain.text)
+                if (gap > MAX_ECHO_GAP || STOCK_PHRASES.any { t.contains(it) }) {
+                    fail(l, Code.EMPTY, Lang.s(R.string.err_not_understood))
+                    return
+                }
+            }
+        }
         when (res) {
             is SttClient.Result.Ok -> {
                 val text = res.text.trim()
                 diag(
                     "result: ${text.length} chars, stt=$sttMs ms, speculative=$speculativeUsed, " +
-                        "silence-wait=${(n - lastSpeech) * 1000L / SAMPLE_RATE} ms", " -> $text"
+                        "silence-wait=${(n - lastSpeech) * 1000L / SAMPLE_RATE} ms, language=${res.language}, " +
+                        "no-speech=${"%.3f".format(java.util.Locale.US, res.noSpeech)}, logprob=${"%.2f".format(java.util.Locale.US, res.logProb)}", " -> $text"
                 )
-                if (text.isEmpty()) fail(l, Code.EMPTY, Lang.s(R.string.err_not_understood))
-                else post { l.onResult(text) }
+                if (text.isEmpty()) {
+                    fail(l, Code.EMPTY, Lang.s(R.string.err_not_understood))
+                    return
+                }
+                val shown = if (refine) refined ?: QueryRefiner.refine(context, text, call) else text
+                if (cancelled) return
+                post { l.onResult(shown) }
             }
             is SttClient.Result.Err ->
                 fail(l, if (res.network) Code.NETWORK else Code.API, res.message)
         }
+    }
+
+    private fun isNoise(r: SttClient.Result.Ok): Boolean = r.noSpeech > NOISE_NO_SPEECH && r.logProb < NOISE_LOGPROB
+
+    /** An unsure answer that would run a command or repeats the hint word for word: worth a second look. */
+    private fun echoOfHint(r: SttClient.Result.Ok): Boolean {
+        if (promptText.isBlank() || r.logProb > SURE_LOGPROB) return false
+        val t = WeatherQuery.norm(r.text).trim { !it.isLetterOrDigit() }
+        return t.isNotEmpty() && (WeatherQuery.norm(promptText).contains(t) || VoiceCommands.parse(r.text) != null)
     }
 
     /**
@@ -525,5 +581,18 @@ class Transcriber(
     companion object {
         private const val TAG = "VoiceTV"
         const val SAMPLE_RATE = 16000
+
+        /** Whisper's average log-probability: measured -0.14..-0.59 for real short commands, -0.57..-0.66 for noise. */
+        private const val SURE_LOGPROB = -0.4
+        private const val MAX_ECHO_GAP = 0.85
+
+        // The server says "no speech" and is unsure of the text too. Measured: noise 0.91-0.96, short real commands up to 0.79.
+        private const val NOISE_NO_SPEECH = 0.88
+        private const val NOISE_LOGPROB = -0.6
+
+        /** What Whisper makes up from noise (folded, see WeatherQuery.norm). */
+        private val STOCK_PHRASES = listOf(
+            "tesekkur", "altyazi", "abone", "izlediginiz", "thank you", "thanks for", "subtitle", "subscribe"
+        )
     }
 }

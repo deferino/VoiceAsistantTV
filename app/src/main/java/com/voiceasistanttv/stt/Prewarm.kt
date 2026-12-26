@@ -17,12 +17,14 @@ object Prewarm {
 
     /**
      * @param withSearch also warm up the search servers (assistant path only; not for dictation requests coming from apps).
+     * @param refine the names in the text will be corrected: also warm up Groq, if the speech goes somewhere else.
      * @param extra more server roots to warm, e.g. the servers of the Spotify song lookup (see [SpotifyLookup.prewarmUrls]).
      */
-    fun forAssist(withSearch: Boolean, extra: Collection<String> = emptyList()) {
+    fun forAssist(withSearch: Boolean, refine: Boolean = false, extra: Collection<String> = emptyList()) {
         val urls = LinkedHashSet<String>()
         urls.addAll(extra)
         origin(Config.baseUrl)?.let { urls.add(it) }
+        if (refine && QueryRefiner.ready()) urls.add("https://api.groq.com/")
         if (withSearch) {
             val t = Config.searchTarget
             if (t == Config.TARGET_BOTH || t == Config.TARGET_SMARTTUBE) {

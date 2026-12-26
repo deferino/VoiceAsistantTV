@@ -28,6 +28,18 @@ object Config {
     const val INSERT_APPEND = "append"
     const val INSERT_REPLACE = "replace"
 
+    // Groq shut down llama-3.3-70b-versatile / llama-3.1-8b-instant in August 2026; these are the replacements it names.
+    const val REFINE_BEST = "openai/gpt-oss-120b"
+    const val REFINE_FAST = "openai/gpt-oss-20b"
+    const val REFINE_OFF = "off"
+
+    const val DEEPGRAM = "deepgram"
+    private const val DEEPGRAM_HOST = "api.deepgram.com"
+
+    /** Speech language: Turkish and English, also mixed in one sentence (Deepgram's name for it). */
+    const val LANG_MULTI = "multi"
+    private const val GROQ_KEY_PREFIX = "gsk_"
+
     class Preset(val id: String, private val labelOf: () -> String, val baseUrl: String, val models: List<String>) {
         val label: String get() = labelOf()
     }
@@ -37,6 +49,7 @@ object Config {
             "groq", { Lang.s(R.string.preset_groq) }, "https://api.groq.com/openai/v1",
             listOf("whisper-large-v3-turbo", "whisper-large-v3")
         ),
+        Preset(DEEPGRAM, { Lang.s(R.string.preset_deepgram) }, "https://$DEEPGRAM_HOST/v1", listOf("nova-3")),
         Preset(
             "openai", { "OpenAI" }, "https://api.openai.com/v1",
             listOf("gpt-4o-mini-transcribe", "gpt-4o-transcribe", "whisper-1")
@@ -52,7 +65,7 @@ object Config {
     private val stringKeys = setOf(
         "provider", "baseUrl", "apiKey", "model", "language", "prompt", "audioSource", "kbAudioSource", "insertMode",
         "searchTarget", "tmdbKey", "youtubeKey", "weatherCity", "smartTubePkg", "nuvioPkg", "musicApp", "uiLanguage",
-        "spotifyId", "spotifySecret", "musicLinkKey", "appsOff"
+        "spotifyId", "spotifySecret", "musicLinkKey", "appsOff", "refineModel", "deepgramKey", "groqKey"
     )
     private val intKeys = setOf("silenceMs", "maxSeconds", "noSpeechSeconds", "vadThreshold", "inputDeviceId")
     private val boolKeys = setOf("autoSubmit", "spotifyBackground", "bitchordBackground")
@@ -69,6 +82,7 @@ object Config {
         prefs = app.getSharedPreferences("stt_config", Context.MODE_PRIVATE)
         ready = true
         importFile(app)
+        linkGroqKeys(apiKey, groqKey)
     }
 
     private fun str(key: String, def: String): String = prefs.getString(key, def) ?: def
@@ -83,18 +97,103 @@ object Config {
         get() = str("baseUrl", presets[0].baseUrl)
         set(v) = prefs.edit().putString("baseUrl", v).apply()
 
+    /** Key of the selected server; Deepgram has its own ([deepgramKey]). Requests use [sttKey]. */
     var apiKey: String
         get() = str("apiKey", "")
-        set(v) = prefs.edit().putString("apiKey", v).apply()
+        set(v) = changeKey("apiKey", v)
+
+    var deepgramKey: String
+        get() = str("deepgramKey", "")
+        set(v) = prefs.edit().putString("deepgramKey", v.trim()).apply()
+
+    /** Groq key for the name correction ([QueryRefiner]); it stays when the speech goes to another server. */
+    var groqKey: String
+        get() = str("groqKey", "")
+        set(v) = changeKey("groqKey", v.trim())
+
+    /** The speech goes to Deepgram, which has its own protocol (see [SttClient]). */
+    val isDeepgram: Boolean get() = provider == DEEPGRAM || NetLog.host(baseUrl) == DEEPGRAM_HOST
+
+    /** Key for the transcription. A key is only ever sent to the service it belongs to. */
+    val sttKey: String
+        get() = when {
+            isDeepgram -> deepgramKey
+            provider == "groq" -> if (apiKey.startsWith(GROQ_KEY_PREFIX)) apiKey else groqKey.ifBlank { apiKey }
+            provider == "openai" && apiKey.startsWith(GROQ_KEY_PREFIX) -> ""
+            else -> apiKey
+        }
+
+    /** Key for the name correction, "" = none. */
+    val refineKey: String get() = groqKey.ifBlank { apiKey.takeIf { it.startsWith(GROQ_KEY_PREFIX) } ?: "" }
+
+    private fun changeKey(name: String, value: String) {
+        val api = apiKey
+        val groq = groqKey
+        prefs.edit().putString(name, value).apply()
+        linkGroqKeys(api, groq)
+    }
+
+    /**
+     * A Groq key can stand in [apiKey] (Groq hears the speech) and in [groqKey] (Groq corrects the names). It is taken over into
+     * [groqKey] once; after that, changing one of two equal copies changes the other, so that no old key is left behind.
+     * While Groq is the provider, its key is the one for both.
+     */
+    private fun linkGroqKeys(oldApi: String, oldGroq: String) {
+        val api = apiKey
+        val groq = groqKey
+        val same = oldApi.isNotBlank() && oldApi == oldGroq
+        when {
+            same && groq != oldGroq && api == oldApi -> prefs.edit().putString("apiKey", groq).apply()
+            (same || provider == "groq") && api != oldApi && groq == oldGroq && (api.isBlank() || api.startsWith(GROQ_KEY_PREFIX)) ->
+                prefs.edit().putString("groqKey", api).apply()
+            groq.isBlank() && api.startsWith(GROQ_KEY_PREFIX) -> prefs.edit().putString("groqKey", api).apply()
+        }
+    }
+
+    /** Selects a server together with the address, model and speech language that fit it. */
+    fun selectProvider(id: String) {
+        val e = prefs.edit()
+        e.putString("provider", id)
+        fitProvider(e, id) { false }
+        e.apply()
+    }
+
+    /** [given]: is this setting being set to a value of its own at the same time? */
+    private fun fitProvider(e: SharedPreferences.Editor, id: String, given: (String) -> Boolean) {
+        val p = presets.firstOrNull { it.id == id } ?: return
+        val ownServer = id == "custom" && presets.none { it.id != "custom" && it.baseUrl == baseUrl }
+        if (!ownServer) {
+            if (!given("baseUrl")) e.putString("baseUrl", p.baseUrl)
+            if (!given("model") && (id == "custom" || model !in p.models)) e.putString("model", p.models[0])
+        }
+        if (!given("language")) {
+            if (id == DEEPGRAM) e.putString("language", LANG_MULTI)
+            else if (language == LANG_MULTI) e.remove("language")
+        }
+    }
 
     var model: String
         get() = str("model", presets[0].models[0])
         set(v) = prefs.edit().putString("model", v).apply()
 
-    /** ISO-639-1 code ("tr"); empty = auto-detect. */
+    /** Language model that corrects misheard names after the transcription ([QueryRefiner]); [REFINE_OFF] = no correction. */
+    var refineModel: String
+        get() = str("refineModel", REFINE_BEST)
+        set(v) = prefs.edit().putString("refineModel", v).apply()
+
+    /** ISO-639-1 code ("tr"); [LANG_MULTI] = Turkish and English; empty = auto-detect. */
     var language: String
-        get() = str("language", Lang.code())
+        get() = str("language", if (isDeepgram) LANG_MULTI else Lang.code())
         set(v) = prefs.edit().putString("language", v).apply()
+
+    /** False until a speech language is chosen in the settings: then the assistant key understands Turkish and English. */
+    val languageChosen: Boolean get() = prefs.contains("language")
+
+    /** Back to "not chosen". */
+    fun clearLanguage() = prefs.edit().remove("language").apply()
+
+    /** Speech language on the assistant (mic key) path; "tr,en" = whichever of the two is heard (see SttClient.transcribe). */
+    fun assistLanguage(): String = if (languageChosen || isDeepgram) language else if (Lang.code() == "tr") "tr,en" else "en,tr"
 
     /** Optional context/hint text (Whisper `prompt` field). */
     var prompt: String
@@ -159,12 +258,13 @@ object Config {
         set(v) = prefs.edit().putLong("lastMusicUse", v).apply()
 
     /**
-     * Hint text for the assistant (mic key) path: the user's own prompt plus the app names, so the recognizer writes
-     * "BitChord", "Spotify" ... instead of how they sound in Turkish ("bitçörd", "spotifay").
+     * Hint text for the assistant (mic key) path: the user's own prompt plus example commands. Whisper writes in the style of
+     * its hint, so short commands come out as commands ("Sesi aç", not "Serti") and app names as they are spelled.
      */
     fun assistPrompt(): String {
         val own = prompt.trim()
-        return if (own.isEmpty()) VoiceRoute.NAME_HINT else own + " " + VoiceRoute.NAME_HINT
+        val hint = if (Lang.code() == "tr") VoiceRoute.HINT_TR else VoiceRoute.HINT_EN
+        return if (own.isEmpty()) hint else "$own $hint"
     }
 
     /**
@@ -252,12 +352,17 @@ object Config {
     @Synchronized
     fun applyExtras(extras: android.os.Bundle?): Int {
         if (!ready || extras == null) return 0
+        val api = apiKey
+        val groq = groqKey
         val e = prefs.edit()
         var n = 0
+        // Before the values themselves: what is sent wins over what fits the server.
+        extras.getString("provider")?.trim()?.let { id -> if (id != provider) fitProvider(e, id) { extras.getString(it) != null } }
         for (k in stringKeys) extras.getString(k)?.let { e.putString(k, it.trim()); n++ }
         for (k in intKeys) if (extras.containsKey(k)) { e.putInt(k, extras.getInt(k)); n++ }
         for (k in boolKeys) if (extras.containsKey(k)) { e.putBoolean(k, extras.getBoolean(k)); n++ }
         e.apply()
+        linkGroqKeys(api, groq)
         return n
     }
 
@@ -269,14 +374,19 @@ object Config {
         if (!f.exists()) return
         try {
             val o = JSONObject(f.readText(Charsets.UTF_8))
+            val api = apiKey
+            val groq = groqKey
             val e = prefs.edit()
+            o.optString("provider").trim().let { id -> if (id.isNotEmpty() && id != provider) fitProvider(e, id) { o.has(it) } }
             for (k in stringKeys) if (o.has(k)) e.putString(k, o.getString(k))
             for (k in intKeys) if (o.has(k)) e.putInt(k, o.getInt(k))
             for (k in boolKeys) if (o.has(k)) e.putBoolean(k, o.getBoolean(k))
             e.apply()
+            linkGroqKeys(api, groq)
             Log.i(TAG, "config.json imported")
         } catch (ex: Exception) {
-            Log.e(TAG, "config.json could not be read: ${ex.message}")
+            // Not the message: for broken JSON it quotes the whole file, keys included.
+            Log.e(TAG, "config.json could not be read: ${ex.javaClass.simpleName}")
         } finally {
             f.delete()
         }

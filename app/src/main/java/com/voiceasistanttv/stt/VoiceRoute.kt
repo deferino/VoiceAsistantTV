@@ -83,6 +83,23 @@ object VoiceRoute {
         return prev[b.length]
     }
 
+    /** How different two texts sound: 0 = the same, 1 = nothing in common (letters changed / longer length, on the sound keys). */
+    internal fun soundGap(a: String, b: String): Double {
+        val x = soundKey(a)
+        val y = soundKey(b)
+        if (x.isEmpty() || y.isEmpty()) return 1.0
+        var prev = IntArray(y.length + 1) { it }
+        for (i in 1..x.length) {
+            val cur = IntArray(y.length + 1)
+            cur[0] = i
+            for (j in 1..y.length) {
+                cur[j] = minOf(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + if (x[i - 1] == y[j - 1]) 0 else 1)
+            }
+            prev = cur
+        }
+        return prev[y.length].toDouble() / maxOf(x.length, y.length)
+    }
+
     private val KEYS: List<Pair<App, String>> by lazy {
         listOf(
             App.BITCHORD to soundKey("bitchord"),
@@ -182,6 +199,10 @@ object VoiceRoute {
         return null
     }
 
-    /** Names for the speech recognizer's hint (Whisper `prompt`): written the way they should come out. */
-    const val NAME_HINT = "BitChord, Spotify, Nuvio, SmartTube."
+    // Hints for the speech recognizer (Whisper `prompt`, at most 224 tokens): example commands and app names, written the way
+    // they should come out. Never shown to the user. No numbers in them: on noise Whisper may repeat its hint (see Transcriber.echoOfHint).
+    const val HINT_TR = "Sesi aç. Sesi kıs. Sessize al. Müziği durdur. Devam et. YouTube aç. " +
+        "BitChord Coldplay Yellow çal. Spotify Adele Hello. Nuvio Breaking Bad."
+    const val HINT_EN = "Volume up. Volume down. Mute. Pause the music. Resume. Open YouTube. " +
+        "BitChord play Coldplay Yellow. Spotify Adele Hello. Nuvio Breaking Bad."
 }

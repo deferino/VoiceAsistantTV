@@ -1,6 +1,5 @@
 package com.voiceasistanttv.stt
 
-import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -89,16 +88,17 @@ object AppLauncher {
         }
     }
 
+    /** What may go to logcat about a link: the rest of it holds the spoken search text or the chosen title. */
+    private fun safe(uri: Uri): String = "${uri.scheme}://${uri.host}"
+
     private fun start(ctx: Context, uri: Uri, pkg: String): Boolean = try {
         val i = Intent(Intent.ACTION_VIEW, uri).setPackage(pkg).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         ctx.startActivity(i)
-        Log.i(TAG, "opened: $uri ($pkg)")
+        Log.i(TAG, "opened: ${safe(uri)} ($pkg)")
         true
-    } catch (e: ActivityNotFoundException) {
-        Log.w(TAG, "could not open: $uri ($pkg): ${e.message}")
-        false
     } catch (e: Exception) {
-        Log.w(TAG, "could not open: $uri ($pkg): $e")
+        // Only the type: the message of ActivityNotFoundException repeats the whole link.
+        Log.w(TAG, "could not open: ${safe(uri)} ($pkg): ${e.javaClass.simpleName}")
         false
     }
 

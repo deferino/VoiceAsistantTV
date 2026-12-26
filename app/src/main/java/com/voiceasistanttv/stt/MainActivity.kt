@@ -2,48 +2,106 @@ package com.voiceasistanttv.stt
 
 import android.Manifest
 import android.app.Activity
-import android.app.AlertDialog
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
-import android.graphics.drawable.StateListDrawable
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
 import android.os.Bundle
 import android.provider.Settings
-import android.text.InputType
+import android.view.Gravity
+import android.view.KeyEvent
 import android.view.View
-import android.view.ViewGroup
-import android.view.WindowManager
-import android.widget.EditText
+import android.view.ViewGroup.LayoutParams.MATCH_PARENT
+import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 
 /**
- * Settings screen. Designed to be used only with the remote's D-pad + OK:
- * every row is focusable and the focused row is highlighted with a clear frame.
+ * Settings screen for the remote's D-pad + OK: the sections are on the left, the settings of the selected section on the right,
+ * one line each, so a section fits on the screen without scrolling. Moving over a section shows it; Right or OK goes in,
+ * Left or Back comes out. The line under the list explains the focused setting.
  */
 class MainActivity : Activity() {
+    /** One setting: [value] is shown at the end of the line, [help] under the list while the row is focused. */
+    private class Row(
+        val title: String, val value: String, val help: String, val tone: Int = Ink.DIM, val onClick: () -> Unit
+    )
+
+    private enum class Cat(val icon: Int, val title: Int, val desc: Int) {
+        STATUS(R.drawable.ic_status, R.string.hdr_status, R.string.desc_status),
+        SPEECH(R.drawable.ic_speech, R.string.cat_speech, R.string.desc_speech),
+        LISTENING(R.drawable.ic_mic, R.string.hdr_listening, R.string.desc_listening),
+        SEARCH(R.drawable.ic_search, R.string.cat_search, R.string.desc_search),
+        MUSIC(R.drawable.ic_music, R.string.cat_music, R.string.desc_music),
+        APPS(R.drawable.ic_apps, R.string.cat_apps, R.string.desc_apps),
+        TESTS(R.drawable.ic_test, R.string.cat_tests, R.string.desc_tests)
+    }
+
+    private lateinit var rail: LinearLayout
+    private lateinit var heading: TextView
+    private lateinit var description: TextView
     private lateinit var list: LinearLayout
+    private lateinit var scroll: ScrollView
+    private lateinit var help: TextView
+    private lateinit var hint: TextView
+    private val railItems = ArrayList<View>()
     private val rows = ArrayList<View>()
-    private var focusIndex = 0
+    private var cat = Cat.STATUS
+    /** Last focused row of each section. */
+    private val rowIndex = IntArray(Cat.values().size)
+    /** The focus is in the list (right side), not on the sections. */
+    private var inList = false
+    /** Views are being replaced: focus changes caused by that are not the user's. */
+    private var rebuilding = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         Config.init(this)
-        val scroll = ScrollView(this)
-        scroll.setBackgroundColor(0xFF121216.toInt())
-        scroll.isFillViewport = true
+        window.setBackgroundDrawable(
+            GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(Ink.BG_TOP, Ink.BG))
+        )
+        val root = LinearLayout(this)
+        root.orientation = LinearLayout.HORIZONTAL
+
+        rail = LinearLayout(this)
+        rail.orientation = LinearLayout.VERTICAL
+        rail.setPadding(dp(32), dp(32), dp(12), dp(26))
+        root.addView(rail, LinearLayout.LayoutParams(dp(276), MATCH_PARENT))
+
+        val pane = LinearLayout(this)
+        pane.orientation = LinearLayout.VERTICAL
+        pane.setPadding(dp(20), dp(32), dp(48), dp(20))
+        heading = label("", 26f, Ink.TEXT, MEDIUM)
+        description = label("", 15f, Ink.DIM)
+        pane.addView(heading, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { marginStart = dp(16) })
+        pane.addView(description, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply {
+            marginStart = dp(16)
+            topMargin = dp(2)
+            bottomMargin = dp(14)
+        })
         list = LinearLayout(this)
         list.orientation = LinearLayout.VERTICAL
-        list.setPadding(dp(56), dp(28), dp(56), dp(40))
-        scroll.addView(
-            list,
-            ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
-        )
-        setContentView(scroll)
+        list.setPadding(dp(5), dp(5), dp(5), dp(5))
+        list.background = rounded(Ink.SURFACE, 19)
+        help = label("", 14.5f, Ink.DIM, null, 3)
+        help.setPadding(dp(16), dp(12), dp(16), 0)
+        val content = LinearLayout(this)
+        content.orientation = LinearLayout.VERTICAL
+        content.addView(list, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        content.addView(help, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        // Every section fits; the scroll view is only a safety net for a large system font.
+        scroll = ScrollView(this)
+        scroll.isFocusable = false
+        scroll.isVerticalScrollBarEnabled = false
+        scroll.addView(content, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        pane.addView(scroll, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
+        root.addView(pane, LinearLayout.LayoutParams(0, MATCH_PARENT, 1f))
+        setContentView(root)
     }
 
     override fun onResume() {
@@ -52,55 +110,234 @@ class MainActivity : Activity() {
         render()
     }
 
+    @Deprecated("Deprecated in Java")
+    override fun onBackPressed() {
+        if (inList) railItems[cat.ordinal].requestFocus() else @Suppress("DEPRECATION") super.onBackPressed()
+    }
+
     // ------------------------------------------------------------------ UI
 
+    /** Draws everything again (a setting or the language changed) and puts the focus back where it was. */
     private fun render() {
-        list.removeAllViews()
-        rows.clear()
+        val wasInList = inList
+        rebuilding = true
+        fillRail()
+        fillList()
+        rebuilding = false
+        if (wasInList) enterList() else railItems[cat.ordinal].requestFocus()
+    }
 
+    private fun fillRail() {
+        rail.removeAllViews()
+        railItems.clear()
         val version = try {
             packageManager.getPackageInfo(packageName, 0).versionName ?: ""
         } catch (_: Exception) {
             ""
         }
-        title(Lang.s(R.string.app_title) + "  $version")
-        note(Lang.s(R.string.main_note))
+        rail.addView(label(Lang.s(R.string.app_title), 19f, Ink.TEXT, MEDIUM).apply { setPadding(dp(14), dp(4), 0, 0) })
+        rail.addView(label(version, 13f, Ink.FAINT).apply { setPadding(dp(14), dp(1), 0, dp(18)) })
+        for (c in Cat.values()) {
+            val item = railItem(c)
+            railItems.add(item)
+            rail.addView(item, LinearLayout.LayoutParams(MATCH_PARENT, dp(44)).apply { bottomMargin = dp(4) })
+        }
+        rail.addView(View(this), LinearLayout.LayoutParams(1, 0, 1f))
+        hint = label(Lang.s(R.string.settings_hint), 13f, Ink.FAINT)
+        hint.setPadding(dp(14), 0, 0, 0)
+        rail.addView(hint)
+    }
 
-        header(Lang.s(R.string.hdr_general))
-        row(Lang.s(R.string.row_ui_language), uiLanguageLabel()) { pickUiLanguage() }
+    private fun railItem(c: Cat): View {
+        val item = LinearLayout(this)
+        item.orientation = LinearLayout.HORIZONTAL
+        item.gravity = Gravity.CENTER_VERTICAL
+        item.setPadding(dp(14), 0, dp(14), 0)
+        item.isFocusable = true
+        item.isClickable = true
+        item.background = focusDrawable(Color.TRANSPARENT, 22)
+        item.isSelected = c == cat
+        val icon = ImageView(this)
+        icon.setImageResource(c.icon)
+        icon.imageTintList = focusText(Ink.DIM, Ink.ON_FOCUS, Ink.ACCENT)
+        icon.isDuplicateParentStateEnabled = true
+        item.addView(icon, LinearLayout.LayoutParams(dp(20), dp(20)).apply { marginEnd = dp(12) })
+        val t = label(Lang.s(c.title), 16f, Ink.DIM, MEDIUM)
+        t.setTextColor(focusText(Ink.DIM, Ink.ON_FOCUS, Ink.TEXT))
+        t.isDuplicateParentStateEnabled = true
+        item.addView(t, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+        if (c == Cat.STATUS && !allReady()) {
+            // Something in this section needs attention.
+            item.addView(View(this).apply { background = rounded(Ink.WARN, 4) }, LinearLayout.LayoutParams(dp(8), dp(8)))
+        }
+        item.setOnClickListener { enterList() }
+        item.setOnFocusChangeListener { _, has ->
+            if (!has || rebuilding) return@setOnFocusChangeListener
+            inList = false
+            if (c != cat) {
+                cat = c
+                for ((i, v) in railItems.withIndex()) v.isSelected = i == c.ordinal
+                rowIndex[c.ordinal] = 0
+                fillList()
+            }
+            hint.text = Lang.s(R.string.settings_hint)
+            showHelp(if (c == Cat.STATUS) Lang.s(R.string.main_note) else "")
+        }
+        item.setOnKeyListener { _, key, e ->
+            when (key) {
+                KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                    if (e.action == KeyEvent.ACTION_DOWN) enterList()
+                    true
+                }
+                // The ends of the list: do not let the focus jump to the other side.
+                KeyEvent.KEYCODE_DPAD_UP -> c.ordinal == 0
+                KeyEvent.KEYCODE_DPAD_DOWN -> c.ordinal == Cat.values().size - 1
+                else -> false
+            }
+        }
+        return item
+    }
 
-        header(Lang.s(R.string.hdr_status))
-        row(Lang.s(R.string.row_mic_perm), if (micGranted()) Lang.s(R.string.perm_granted) else Lang.s(R.string.perm_not_granted)) { requestMic() }
-        row(Lang.s(R.string.row_assist_key), assistantStatus()) { showAdbHelp() }
-        row(Lang.s(R.string.row_recognizer), recognizerStatus()) { showAdbHelp() }
-        row(Lang.s(R.string.row_a11y), a11yStatus()) { openAccessibility() }
+    private fun enterList() {
+        inList = true
+        rows.getOrNull(rowIndex[cat.ordinal].coerceIn(0, maxOf(0, rows.size - 1)))?.requestFocus()
+    }
 
-        header("API")
-        row(Lang.s(R.string.row_provider), Config.preset(Config.provider).label) { pickProvider() }
-        row(Lang.s(R.string.row_api_url), Config.baseUrl) {
+    private fun fillList() {
+        heading.text = Lang.s(cat.title)
+        description.text = Lang.s(cat.desc)
+        list.removeAllViews()
+        rows.clear()
+        val items = rowsOf(cat)
+        // Nine lines need a little less height each to fit on the screen.
+        val height = if (items.size > 8) 41 else 46
+        items.forEachIndexed { i, r -> addRow(r, i, i == items.size - 1, height) }
+        scroll.scrollTo(0, 0)
+    }
+
+    private fun showHelp(text: String) {
+        help.text = text
+    }
+
+    private fun addRow(r: Row, index: Int, last: Boolean, height: Int) {
+        val section = cat.ordinal
+        val v = LinearLayout(this)
+        v.orientation = LinearLayout.HORIZONTAL
+        v.gravity = Gravity.CENTER_VERTICAL
+        v.minimumHeight = dp(height)
+        v.setPadding(dp(14), dp(6), dp(16), dp(6))
+        v.isFocusable = true
+        v.isClickable = true
+        v.background = focusDrawable(Color.TRANSPARENT)
+        val t = label(r.title, 17f, Ink.TEXT)
+        t.setTextColor(focusText(Ink.TEXT))
+        t.isDuplicateParentStateEnabled = true
+        v.addView(t)
+        val value = label(r.value, 15.5f, r.tone)
+        value.setTextColor(focusText(r.tone, Ink.ON_FOCUS_DIM))
+        value.isDuplicateParentStateEnabled = true
+        value.gravity = Gravity.END
+        v.addView(value, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { marginStart = dp(24) })
+        v.setOnClickListener { r.onClick() }
+        v.setOnFocusChangeListener { _, has ->
+            if (!has || rebuilding) return@setOnFocusChangeListener
+            inList = true
+            rowIndex[section] = index
+            hint.text = Lang.s(R.string.settings_hint_list)
+            showHelp(r.help)
+        }
+        v.setOnKeyListener { _, key, e ->
+            when (key) {
+                KeyEvent.KEYCODE_DPAD_LEFT -> {
+                    if (e.action == KeyEvent.ACTION_DOWN) railItems[section].requestFocus()
+                    true
+                }
+                KeyEvent.KEYCODE_DPAD_RIGHT -> true
+                KeyEvent.KEYCODE_DPAD_UP -> index == 0
+                KeyEvent.KEYCODE_DPAD_DOWN -> last
+                else -> false
+            }
+        }
+        list.addView(v, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        rows.add(v)
+    }
+
+    // ------------------------------------------------------------------ the settings of each section
+
+    private fun rowsOf(c: Cat): List<Row> = when (c) {
+        Cat.STATUS -> statusRows()
+        Cat.SPEECH -> speechRows()
+        Cat.LISTENING -> listeningRows()
+        Cat.SEARCH -> searchRows()
+        Cat.MUSIC -> musicRows()
+        Cat.APPS -> appRows()
+        Cat.TESTS -> testRows()
+    }
+
+    private fun tone(ok: Boolean) = if (ok) Ink.ACCENT else Ink.WARN
+
+    private fun statusRows() = listOf(
+        Row(
+            Lang.s(R.string.row_mic_perm), Lang.s(if (micGranted()) R.string.perm_granted else R.string.perm_not_granted),
+            Lang.s(R.string.help_mic_perm), tone(micGranted())
+        ) { requestMic() },
+        Row(
+            Lang.s(R.string.row_assist_key), ownerLabel(secure("assistant")), assistantStatus(), tone(isOurs(secure("assistant")))
+        ) { showAdbHelp() },
+        Row(
+            Lang.s(R.string.row_recognizer), ownerLabel(secure(RECOGNIZER)), recognizerStatus(), tone(isOurs(secure(RECOGNIZER)))
+        ) { showAdbHelp() },
+        Row(
+            Lang.s(R.string.row_a11y), Lang.s(if (a11yEnabled()) R.string.on else R.string.off), a11yStatus(), tone(a11yEnabled())
+        ) { openAccessibility() },
+        Row(Lang.s(R.string.row_ui_language), uiLanguageLabel(), "") { pickUiLanguage() },
+        Row(Lang.s(R.string.row_adb), Lang.s(R.string.act_show), Lang.s(R.string.row_adb_sub)) { showAdbHelp() }
+    )
+
+    private fun speechRows() = listOfNotNull(
+        Row(Lang.s(R.string.row_provider), Config.preset(Config.provider).label, Lang.s(R.string.help_provider)) { pickProvider() },
+        Row(Lang.s(R.string.row_api_url), Config.baseUrl, Lang.s(R.string.help_api_url)) {
             askText(Lang.s(R.string.dlg_api_url), Config.baseUrl, false) { Config.baseUrl = it }
-        }
-        row(Lang.s(R.string.row_api_key), maskKey(Config.apiKey)) {
-            askText(Lang.s(R.string.row_api_key), Config.apiKey, true) { Config.apiKey = it }
-        }
-        row("Model", Config.model) { pickModel() }
-        row(Lang.s(R.string.row_stt_language), languageLabel()) { pickLanguage() }
-        row(Lang.s(R.string.row_prompt), Config.prompt.ifBlank { Lang.s(R.string.none_lower) }) {
+        },
+        if (Config.isDeepgram) neededKeyRow(R.string.row_deepgram_key, R.string.help_deepgram_key, Config.deepgramKey) { Config.deepgramKey = it }
+        else neededKeyRow(R.string.row_api_key, R.string.help_api_key, Config.sttKey) { Config.apiKey = it },
+        Row("Model", Config.model, Lang.s(R.string.help_model)) { pickModel() },
+        Row(Lang.s(R.string.row_refine), refineLabel(Config.refineModel), Lang.s(R.string.help_refine)) { pickRefine() },
+        // With Groq as the provider this is the key above.
+        if (Config.refineModel == Config.REFINE_OFF || (Config.provider == "groq" && Config.refineKey == Config.sttKey)) null
+        else neededKeyRow(R.string.row_groq_key, R.string.help_groq_key, Config.refineKey) { Config.groqKey = it },
+        Row(Lang.s(R.string.row_stt_language), languageLabel(), Lang.s(R.string.help_stt_language)) { pickLanguage() },
+        // Only Whisper takes a hint text.
+        if (Config.isDeepgram) null else Row(Lang.s(R.string.row_prompt), Config.prompt.ifBlank { Lang.s(R.string.optional) }, Lang.s(R.string.dlg_prompt)) {
             askText(Lang.s(R.string.dlg_prompt), Config.prompt, false) { Config.prompt = it }
-        }
-        row(Lang.s(R.string.row_test_conn), Lang.s(R.string.row_test_conn_sub)) { testConnection() }
+        },
+        Row(Lang.s(R.string.row_test_conn), Lang.s(R.string.act_try), Lang.s(R.string.row_test_conn_sub)) { testConnection() }
+    )
 
-        header(Lang.s(R.string.hdr_listening))
-        row(Lang.s(R.string.row_silence), Lang.s(R.string.fmt_seconds, "${Config.silenceMs / 1000.0}")) { cycleSilence() }
-        row(Lang.s(R.string.row_max_rec), Lang.s(R.string.fmt_seconds, "${Config.maxSeconds}")) { cycleMax() }
-        row(Lang.s(R.string.row_sensitivity), sensitivityLabel()) { pickSensitivity() }
-        row(Lang.s(R.string.row_source), sourceLabel(Config.audioSource)) { pickSource() }
-        row(Lang.s(R.string.row_mic_device), deviceLabel()) { pickDevice() }
+    private fun listeningRows() = listOf(
+        Row(Lang.s(R.string.row_silence), Lang.s(R.string.fmt_seconds, "${Config.silenceMs / 1000.0}"), Lang.s(R.string.help_silence)) { cycleSilence() },
+        Row(Lang.s(R.string.row_max_rec), Lang.s(R.string.fmt_seconds, "${Config.maxSeconds}"), Lang.s(R.string.help_max_rec)) { cycleMax() },
+        Row(Lang.s(R.string.row_sensitivity), sensitivityLabel(), Lang.s(R.string.help_sensitivity)) { pickSensitivity() },
+        Row(Lang.s(R.string.row_source), sourceLabel(Config.audioSource), Lang.s(R.string.help_source)) { pickSource() },
+        Row(Lang.s(R.string.row_mic_device), deviceLabel(), Lang.s(R.string.help_mic_device)) { pickDevice() },
+        Row(Lang.s(R.string.row_list_devices), Lang.s(R.string.act_show), Lang.s(R.string.row_list_devices_sub)) { showDevices() }
+    )
 
-        header(Lang.s(R.string.hdr_music))
-        row(Lang.s(R.string.row_music_app), musicStatus()) { pickMusicApp() }
-        row(
-            Lang.s(R.string.row_music_screen),
+    private fun searchRows() = listOf(
+        Row(Lang.s(R.string.row_target), targetShort(Config.searchTarget), targetLabel(Config.searchTarget)) { pickTarget() },
+        packageRow(R.string.row_smarttube_pkg, Config.smartTubePkg, AppLauncher.SMARTTUBE_CHOICES, AppLauncher.smartTubePackage(this)) { pickSmartTube() },
+        packageRow(R.string.row_nuvio_pkg, Config.nuvioPkg, AppLauncher.NUVIO_CHOICES, AppLauncher.nuvioPackage(this)) { pickNuvio() },
+        keyRow(R.string.row_tmdb, R.string.dlg_tmdb, R.string.help_tmdb, Config.tmdbKey) { Config.tmdbKey = it },
+        keyRow(R.string.row_yt_key, R.string.dlg_yt_key, R.string.help_yt, Config.youtubeKey) { Config.youtubeKey = it }
+    )
+
+    private fun musicRows() = listOf(
+        Row(
+            Lang.s(R.string.row_music_app), musicShort(), musicStatus(),
+            if (musicReady()) Ink.DIM else Ink.WARN
+        ) { pickMusicApp() },
+        Row(
+            Lang.s(R.string.row_music_screen), screenShort(Config.spotifyBackground),
             Lang.s(if (Config.spotifyBackground) R.string.music_screen_bg else R.string.music_screen_show)
         ) {
             choose(
@@ -108,9 +345,9 @@ class MainActivity : Activity() {
                 listOf(Lang.s(R.string.music_screen_bg), Lang.s(R.string.music_screen_show)),
                 if (Config.spotifyBackground) 0 else 1
             ) { Config.spotifyBackground = it == 0 }
-        }
-        row(
-            Lang.s(R.string.row_bitchord_screen),
+        },
+        Row(
+            Lang.s(R.string.row_bitchord_screen), screenShort(Config.bitchordBackground),
             Lang.s(if (Config.bitchordBackground) R.string.bitchord_screen_bg else R.string.bitchord_screen_show)
         ) {
             choose(
@@ -118,200 +355,110 @@ class MainActivity : Activity() {
                 listOf(Lang.s(R.string.bitchord_screen_bg), Lang.s(R.string.bitchord_screen_show)),
                 if (Config.bitchordBackground) 0 else 1
             ) { Config.bitchordBackground = it == 0 }
-        }
-        row(
-            Lang.s(R.string.row_spotify_id),
-            if (Config.spotifyId.isBlank()) Lang.s(R.string.spotify_id_none) else maskKey(Config.spotifyId)
-        ) {
-            askText(Lang.s(R.string.dlg_spotify_id), Config.spotifyId, true) { Config.spotifyId = it }
-        }
-        row(Lang.s(R.string.row_spotify_secret), maskKey(Config.spotifySecret)) {
-            askText(Lang.s(R.string.dlg_spotify_secret), Config.spotifySecret, true) { Config.spotifySecret = it }
-        }
-        row(
-            Lang.s(R.string.row_musiclink),
-            if (Config.musicLinkKey.isBlank()) Lang.s(R.string.musiclink_none) else maskKey(Config.musicLinkKey)
-        ) {
-            askText(Lang.s(R.string.dlg_musiclink), Config.musicLinkKey, true) { Config.musicLinkKey = it }
-        }
+        },
+        keyRow(R.string.row_spotify_id, R.string.dlg_spotify_id, R.string.help_spotify, Config.spotifyId) { Config.spotifyId = it },
+        keyRow(R.string.row_spotify_secret, R.string.dlg_spotify_secret, R.string.help_spotify, Config.spotifySecret) { Config.spotifySecret = it },
+        keyRow(R.string.row_musiclink, R.string.dlg_musiclink, R.string.help_musiclink, Config.musicLinkKey) { Config.musicLinkKey = it }
+    )
 
-        header(Lang.s(R.string.hdr_apps))
-        row(Lang.s(R.string.row_apps), appsStatus()) { pickApps() }
-
-        header(Lang.s(R.string.hdr_target))
-        row(Lang.s(R.string.row_target), targetLabel(Config.searchTarget)) { pickTarget() }
-        row(Lang.s(R.string.row_smarttube_pkg), smartTubeStatus()) { pickSmartTube() }
-        row(Lang.s(R.string.row_smarttube_test), Lang.s(R.string.row_smarttube_test_sub)) { testSmartTube() }
-        row(Lang.s(R.string.row_nuvio_pkg), nuvioStatus()) { pickNuvio() }
-        row(Lang.s(R.string.row_nuvio_open), Lang.s(R.string.row_nuvio_open_sub)) { openNuvio() }
-        row(
-            Lang.s(R.string.row_tmdb),
-            if (Config.tmdbKey.isBlank()) Lang.s(R.string.tmdb_none) else maskKey(Config.tmdbKey)
-        ) {
-            askText(Lang.s(R.string.dlg_tmdb), Config.tmdbKey, true) { Config.tmdbKey = it }
-        }
-        row(Lang.s(R.string.row_media_test), Lang.s(R.string.row_media_test_sub)) { testMediaSearch() }
-        row(
-            Lang.s(R.string.row_yt_key),
-            if (Config.youtubeKey.isBlank()) Lang.s(R.string.yt_key_none) else maskKey(Config.youtubeKey)
-        ) {
-            askText(Lang.s(R.string.dlg_yt_key), Config.youtubeKey, true) { Config.youtubeKey = it }
-        }
-        row(Lang.s(R.string.row_yt_test), Lang.s(R.string.row_yt_test_sub)) { testYouTubeSearch() }
-        row(
-            Lang.s(R.string.row_weather_city),
-            Lang.s(R.string.row_weather_city_sub, Config.weatherCity)
-        ) {
+    private fun appRows() = listOf(
+        Row(Lang.s(R.string.row_apps), appsShort(), Lang.s(R.string.help_apps)) { pickApps() },
+        Row(Lang.s(R.string.row_weather_city), Config.weatherCity, Lang.s(R.string.help_weather)) {
             askText(Lang.s(R.string.dlg_weather_city), Config.weatherCity, false) { Config.weatherCity = it }
-        }
-        row(Lang.s(R.string.row_weather_test), Lang.s(R.string.row_weather_test_sub, Config.weatherCity)) { testWeather() }
-
-        header(Lang.s(R.string.hdr_text))
-        row(
+        },
+        Row(
             Lang.s(R.string.row_insert_mode),
-            if (Config.insertMode == Config.INSERT_REPLACE) Lang.s(R.string.insert_replace) else Lang.s(R.string.insert_append)
+            Lang.s(if (Config.insertMode == Config.INSERT_REPLACE) R.string.insert_replace else R.string.insert_append),
+            Lang.s(R.string.help_insert)
         ) {
-            Config.insertMode =
-                if (Config.insertMode == Config.INSERT_REPLACE) Config.INSERT_APPEND else Config.INSERT_REPLACE
+            Config.insertMode = if (Config.insertMode == Config.INSERT_REPLACE) Config.INSERT_APPEND else Config.INSERT_REPLACE
             render()
-        }
-        row(
-            Lang.s(R.string.row_autosubmit),
-            if (Config.autoSubmit) Lang.s(R.string.autosubmit_on) else Lang.s(R.string.off)
+        },
+        Row(
+            Lang.s(R.string.row_autosubmit), Lang.s(if (Config.autoSubmit) R.string.on else R.string.off), Lang.s(R.string.help_autosubmit)
         ) {
             Config.autoSubmit = !Config.autoSubmit
             render()
         }
+    )
 
-        header(Lang.s(R.string.hdr_diag))
-        row(Lang.s(R.string.row_mic_test), Lang.s(R.string.row_mic_test_sub)) {
+    private fun testRows() = listOf(
+        testRow(R.string.row_mic_test, Lang.s(R.string.row_mic_test_sub)) {
             startActivity(Intent(this, AssistActivity::class.java).putExtra(AssistActivity.EXTRA_TEST, true))
-        }
-        row(Lang.s(R.string.row_key_test), Lang.s(R.string.row_key_test_sub)) {
-            startActivity(Intent(this, KeyTestActivity::class.java))
-        }
-        row(Lang.s(R.string.row_list_devices), Lang.s(R.string.row_list_devices_sub)) { showDevices() }
-        row(Lang.s(R.string.row_adb), Lang.s(R.string.row_adb_sub)) { showAdbHelp() }
+        },
+        testRow(R.string.row_key_test, Lang.s(R.string.row_key_test_sub)) { startActivity(Intent(this, KeyTestActivity::class.java)) },
+        testRow(R.string.row_yt_test, Lang.s(R.string.row_yt_test_sub)) { testYouTubeSearch() },
+        testRow(R.string.row_media_test, Lang.s(R.string.row_media_test_sub)) { testMediaSearch() },
+        testRow(R.string.row_weather_test, Lang.s(R.string.row_weather_test_sub, Config.weatherCity)) { testWeather() },
+        testRow(R.string.row_smarttube_test, Lang.s(R.string.row_smarttube_test_sub)) { testSmartTube() },
+        Row(Lang.s(R.string.row_nuvio_open), Lang.s(R.string.act_open), Lang.s(R.string.row_nuvio_open_sub)) { openNuvio() }
+    )
 
-        val idx = focusIndex.coerceIn(0, maxOf(0, rows.size - 1))
-        rows.getOrNull(idx)?.requestFocus()
+    private fun testRow(title: Int, help: String, onClick: () -> Unit) = Row(Lang.s(title), Lang.s(R.string.act_try), help, onClick = onClick)
+
+    /** An optional key, shown masked. */
+    private fun keyRow(title: Int, dialogTitle: Int, helpText: Int, current: String, onSet: (String) -> Unit) = Row(
+        Lang.s(title), if (current.isBlank()) Lang.s(R.string.optional) else maskKey(current), Lang.s(helpText)
+    ) { askText(Lang.s(dialogTitle), current, true, onSet) }
+
+    /** A key without which the feature does not work: stands out while it is missing. */
+    private fun neededKeyRow(title: Int, helpText: Int, current: String, onSet: (String) -> Unit) = Row(
+        Lang.s(title), maskKey(current), Lang.s(helpText), if (current.isBlank()) Ink.WARN else Ink.DIM
+    ) { askText(Lang.s(title), current, true, onSet) }
+
+    private fun packageRow(
+        title: Int, chosen: String, choices: List<AppLauncher.AppChoice>, resolved: String?, onClick: () -> Unit
+    ) = Row(
+        Lang.s(title),
+        when {
+            resolved == null -> Lang.s(R.string.pkg_missing)
+            chosen.isEmpty() -> Lang.s(R.string.pkg_auto)
+            else -> choices.firstOrNull { it.pkg == chosen }?.label ?: Lang.s(R.string.pkg_custom)
+        },
+        pkgStatus(chosen, choices, resolved), if (resolved == null) Ink.WARN else Ink.DIM, onClick
+    )
+
+    // ------------------------------------------------------------------ short values
+
+    private fun screenShort(background: Boolean) = Lang.s(if (background) R.string.short_screen_bg else R.string.short_screen_show)
+
+    private fun targetShort(id: String): String = when (id) {
+        Config.TARGET_SMARTTUBE -> "SmartTube"
+        Config.TARGET_NUVIO -> "Nuvio"
+        Config.TARGET_WRITE -> Lang.s(R.string.short_write)
+        else -> "SmartTube + Nuvio"
     }
 
-    private fun title(t: String) {
-        val tv = TextView(this)
-        tv.text = t
-        tv.textSize = 30f
-        tv.setTextColor(0xFFFFFFFF.toInt())
-        list.addView(tv)
+    private fun musicShort(): String {
+        val now = MusicApps.chosen(this)
+        if (now == null || !musicReady()) return Lang.s(R.string.pkg_missing)
+        if (Config.musicApp.isEmpty()) return Lang.s(R.string.pkg_auto_named, now.label)
+        return if (MusicApps.KNOWN.any { it.id == now.id }) now.label else Lang.s(R.string.pkg_custom)
     }
 
-    private fun note(t: String) {
-        val tv = TextView(this)
-        tv.text = t
-        tv.textSize = 16f
-        tv.setTextColor(0xFF9AA0AA.toInt())
-        tv.setPadding(0, dp(4), 0, dp(8))
-        list.addView(tv)
-    }
+    private fun musicReady(): Boolean = MusicApps.chosen(this)?.let { MusicApps.isInstalled(this, it) } == true
 
-    private fun header(t: String) {
-        val tv = TextView(this)
-        tv.text = t.uppercase(Lang.locale())
-        tv.textSize = 15f
-        tv.setTextColor(0xFF4FC3A1.toInt())
-        tv.setPadding(dp(4), dp(18), 0, dp(4))
-        list.addView(tv)
-    }
-
-    private fun focusBackground(): StateListDrawable {
-        val focused = GradientDrawable()
-        focused.setColor(0xFF1F6F5C.toInt())
-        focused.cornerRadius = dp(10).toFloat()
-        focused.setStroke(dp(2), 0xFFFFFFFF.toInt())
-        val normal = GradientDrawable()
-        normal.setColor(0xFF24242B.toInt())
-        normal.cornerRadius = dp(10).toFloat()
-        val s = StateListDrawable()
-        s.addState(intArrayOf(android.R.attr.state_focused), focused)
-        s.addState(intArrayOf(), normal)
-        return s
-    }
-
-    private fun row(titleText: String, value: String, onClick: () -> Unit) {
-        val index = rows.size
-        val r = LinearLayout(this)
-        r.orientation = LinearLayout.VERTICAL
-        r.isFocusable = true
-        r.isClickable = true
-        r.setPadding(dp(20), dp(12), dp(20), dp(12))
-        r.background = focusBackground()
-        r.setOnClickListener { onClick() }
-        r.setOnFocusChangeListener { _, has -> if (has) focusIndex = index }
-
-        val t = TextView(this)
-        t.text = titleText
-        t.textSize = 20f
-        t.setTextColor(0xFFFFFFFF.toInt())
-        r.addView(t)
-
-        val v = TextView(this)
-        v.text = value
-        v.textSize = 15f
-        v.setTextColor(0xFFB8BCC6.toInt())
-        r.addView(v)
-
-        val lp = LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-        )
-        lp.setMargins(0, dp(4), 0, dp(4))
-        list.addView(r, lp)
-        rows.add(r)
+    private fun appsShort(): String {
+        val all = AppIndex.list(this)
+        val off = Config.appsOff
+        return Lang.s(R.string.fmt_count, all.count { it.pkg !in off }, all.size)
     }
 
     // ------------------------------------------------------------------ dialogs
 
-    private fun builder(): AlertDialog.Builder =
-        AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
+    private fun askText(title: String, initial: String, secret: Boolean, onOk: (String) -> Unit) =
+        Panels.input(this, title, initial, secret) {
+            onOk(it)
+            render()
+        }
 
-    private fun askText(title: String, initial: String, secret: Boolean, onOk: (String) -> Unit) {
-        val et = EditText(this)
-        et.setText(initial)
-        et.setSingleLine()
-        et.inputType = InputType.TYPE_CLASS_TEXT or
-                (if (secret) InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS or InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
-                else InputType.TYPE_TEXT_VARIATION_URI)
-        et.setSelection(et.text.length)
-        val box = FrameLayout(this)
-        box.setPadding(dp(24), dp(8), dp(24), dp(8))
-        box.addView(et, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-        val dlg = builder()
-            .setTitle(title)
-            .setView(box)
-            .setPositiveButton(Lang.s(R.string.btn_save)) { _, _ ->
-                onOk(et.text.toString().trim())
-                render()
-            }
-            .setNegativeButton(Lang.s(R.string.btn_cancel), null)
-            .create()
-        dlg.window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE)
-        dlg.show()
-    }
+    private fun choose(title: String, items: List<String>, selected: Int, onPick: (Int) -> Unit) =
+        Panels.choose(this, title, items, selected) {
+            onPick(it)
+            render()
+        }
 
-    private fun choose(title: String, items: List<String>, selected: Int, onPick: (Int) -> Unit) {
-        builder()
-            .setTitle(title)
-            .setSingleChoiceItems(items.toTypedArray(), selected) { d, which ->
-                d.dismiss()
-                onPick(which)
-                render()
-            }
-            .setNegativeButton(Lang.s(R.string.btn_cancel), null)
-            .show()
-    }
-
-    private fun message(title: String, text: String) {
-        builder().setTitle(title).setMessage(text).setPositiveButton(Lang.s(R.string.btn_ok), null).show()
-    }
+    private fun message(title: String, text: String) = Panels.message(this, title, text)
 
     // ------------------------------------------------------------------ state
 
@@ -382,15 +529,6 @@ class MainActivity : Activity() {
         )
     }
 
-    /** Subtitle of the "Apps opened by voice" row: how many of the installed apps are switched on. */
-    private fun appsStatus(): String {
-        val all = AppIndex.list(this)
-        if (all.isEmpty()) return Lang.s(R.string.apps_none_found)
-        val off = Config.appsOff
-        val on = all.count { it.pkg !in off }
-        return if (on == all.size) Lang.s(R.string.apps_all, all.size) else Lang.s(R.string.apps_some, on, all.size)
-    }
-
     /** Check list of the installed apps: the checked ones can be opened by voice ("Netflix ac", "open Prime Video"). */
     private fun pickApps() {
         val all = AppIndex.list(this, true)
@@ -401,40 +539,16 @@ class MainActivity : Activity() {
         val off = Config.appsOff
         val checked = BooleanArray(all.size) { all[it].pkg !in off }
         val dup = all.groupingBy { it.label.lowercase() }.eachCount()
-        val labels = Array(all.size) {
-            val e = all[it]
+        val labels = all.map { e ->
             if ((dup[e.label.lowercase()] ?: 0) > 1) e.label + "  (" + e.pkg + ")" else e.label
         }
-        val dlg = builder()
-            .setTitle(Lang.s(R.string.dlg_apps))
-            .setMultiChoiceItems(labels, checked) { _, which, isChecked -> checked[which] = isChecked }
-            .setPositiveButton(Lang.s(R.string.btn_ok)) { _, _ ->
-                // Keep the choice for apps that are not installed right now (they may come back).
-                val installed = all.map { it.pkg }.toSet()
-                val newOff = HashSet<String>(Config.appsOff.filter { it !in installed })
-                for (i in all.indices) if (!checked[i]) newOff.add(all[i].pkg)
-                Config.appsOff = newOff
-                render()
-            }
-            .setNeutralButton(Lang.s(R.string.apps_clear_all), null)
-            .setNegativeButton(Lang.s(R.string.btn_cancel), null)
-            .create()
-        dlg.show()
-        // The all / none button must not close the dialog.
-        val toggle = dlg.getButton(AlertDialog.BUTTON_NEUTRAL)
-        val refreshLabel = { toggle.text = Lang.s(if (checked.all { it }) R.string.apps_clear_all else R.string.apps_select_all) }
-        refreshLabel()
-        toggle.setOnClickListener {
-            val state = !checked.all { it }
-            for (i in checked.indices) {
-                checked[i] = state
-                dlg.listView.setItemChecked(i, state)
-            }
-            refreshLabel()
-        }
-        dlg.listView.setOnItemClickListener { _, _, which, _ ->
-            checked[which] = dlg.listView.isItemChecked(which)
-            refreshLabel()
+        Panels.checkList(this, Lang.s(R.string.dlg_apps), labels, checked) { state ->
+            // Keep the choice for apps that are not installed right now (they may come back).
+            val installed = all.map { it.pkg }.toSet()
+            val newOff = HashSet<String>(Config.appsOff.filter { it !in installed })
+            for (i in all.indices) if (!state[i]) newOff.add(all[i].pkg)
+            Config.appsOff = newOff
+            render()
         }
     }
 
@@ -554,31 +668,36 @@ class MainActivity : Activity() {
         ""
     }
 
+    /** Is this secure setting (a component name) one of this app's services? */
+    private fun isOurs(component: String): Boolean = component.startsWith("$packageName/")
+
+    private fun ownerLabel(component: String): String = Lang.s(
+        if (isOurs(component)) R.string.this_app else if (component.isBlank()) R.string.unassigned else R.string.other_app
+    )
+
+    /** Microphone, assistant key, recognizer and typing service are all set up. */
+    private fun allReady(): Boolean = micGranted() && isOurs(secure("assistant")) && isOurs(secure(RECOGNIZER)) && a11yEnabled()
+
     private fun assistantStatus(): String {
         val v = secure("assistant")
         return when {
-            v.startsWith("$packageName/") -> Lang.s(R.string.assist_this)
+            isOurs(v) -> Lang.s(R.string.assist_this)
             v.isBlank() -> Lang.s(R.string.assist_unassigned)
             else -> Lang.s(R.string.assist_other, v.substringBefore('/'))
         }
     }
 
     private fun recognizerStatus(): String {
-        val v = secure("voice_recognition_service")
-        return when {
-            v.startsWith("$packageName/") -> Lang.s(R.string.this_app)
-            v.isBlank() -> Lang.s(R.string.unassigned)
-            else -> Lang.s(R.string.recog_other, v.substringBefore('/'))
-        }
+        val v = secure(RECOGNIZER)
+        return if (isOurs(v) || v.isBlank()) Lang.s(R.string.help_recognizer) else Lang.s(R.string.recog_other, v.substringBefore('/'))
     }
 
-    private fun a11yStatus(): String {
-        val enabled = secure(Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES).contains("$packageName/")
-        return when {
-            enabled && InjectorService.instance != null -> Lang.s(R.string.a11y_on)
-            enabled -> Lang.s(R.string.a11y_on_unbound)
-            else -> Lang.s(R.string.a11y_off)
-        }
+    private fun a11yEnabled(): Boolean = secure(Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES).contains("$packageName/")
+
+    private fun a11yStatus(): String = when {
+        !a11yEnabled() -> Lang.s(R.string.a11y_off)
+        InjectorService.instance != null -> Lang.s(R.string.a11y_on)
+        else -> Lang.s(R.string.a11y_on_unbound)
     }
 
     private fun openAccessibility() {
@@ -601,15 +720,7 @@ class MainActivity : Activity() {
         val labels = Config.presets.map { it.label }
         val cur = Config.presets.indexOfFirst { it.id == Config.provider }.coerceAtLeast(0)
         choose(Lang.s(R.string.row_provider), labels, cur) { i ->
-            val p = Config.presets[i]
-            Config.provider = p.id
-            if (p.id != "custom") {
-                Config.baseUrl = p.baseUrl
-                if (Config.model !in p.models) Config.model = p.models[0]
-            } else if (Config.presets.any { it.id != "custom" && it.baseUrl == Config.baseUrl }) {
-                Config.baseUrl = p.baseUrl
-                Config.model = p.models[0]
-            }
+            Config.selectProvider(Config.presets[i].id)
         }
     }
 
@@ -622,6 +733,20 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun refineLabel(model: String): String = when (model) {
+        Config.REFINE_BEST -> Lang.s(R.string.refine_best)
+        Config.REFINE_FAST -> Lang.s(R.string.refine_fast)
+        Config.REFINE_OFF -> Lang.s(R.string.off)
+        else -> model // set over adb
+    }
+
+    private fun pickRefine() {
+        val models = listOf(Config.REFINE_BEST, Config.REFINE_FAST, Config.REFINE_OFF)
+        choose(Lang.s(R.string.row_refine), models.map { refineLabel(it) }, models.indexOf(Config.refineModel)) {
+            Config.refineModel = models[it]
+        }
+    }
+
     private val languages get() = listOf(
         Lang.s(R.string.lang_tr) to "tr", Lang.s(R.string.lang_en) to "en", Lang.s(R.string.lang_de) to "de",
         Lang.s(R.string.lang_fr) to "fr", Lang.s(R.string.lang_es) to "es", Lang.s(R.string.lang_ar) to "ar",
@@ -629,11 +754,27 @@ class MainActivity : Activity() {
     )
 
     private fun languageLabel(): String =
-        languages.firstOrNull { it.second == Config.language }?.first ?: Config.language
+        if (Config.isDeepgram && Config.language.isEmpty()) Lang.s(R.string.lang_multi)
+        else if (Config.isDeepgram) deepgramLanguages.firstOrNull { it.second == Config.language }?.first ?: Config.language
+        else if (!Config.languageChosen || Config.language == Config.LANG_MULTI) Lang.s(R.string.lang_tr_en)
+        else languages.firstOrNull { it.second == Config.language }?.first ?: Config.language
+
+    /** Deepgram hears Turkish and English mixed ("multi"), or one language. */
+    private val deepgramLanguages get() =
+        listOf(Lang.s(R.string.lang_multi) to Config.LANG_MULTI) + languages.filter { it.second.isNotEmpty() }
 
     private fun pickLanguage() {
-        val cur = languages.indexOfFirst { it.second == Config.language }
-        choose(Lang.s(R.string.row_stt_language), languages.map { it.first }, cur) { Config.language = languages[it].second }
+        if (Config.isDeepgram) {
+            val items = deepgramLanguages
+            val cur = items.indexOfFirst { it.second == Config.language }.coerceAtLeast(0)
+            choose(Lang.s(R.string.row_stt_language), items.map { it.first }, cur) { Config.language = items[it].second }
+            return
+        }
+        // First choice: nothing chosen, the assistant key understands both languages (see Config.assistLanguage).
+        val cur = if (Config.languageChosen) languages.indexOfFirst { it.second == Config.language } + 1 else 0 // multi: 0 too
+        choose(Lang.s(R.string.row_stt_language), listOf(Lang.s(R.string.lang_tr_en)) + languages.map { it.first }, cur) {
+            if (it == 0) Config.clearLanguage() else Config.language = languages[it - 1].second
+        }
     }
 
     private fun uiLanguageLabel(): String = when (Config.uiLanguage) {
@@ -649,15 +790,11 @@ class MainActivity : Activity() {
     }
 
     private fun testConnection() {
-        val wait = builder()
-            .setTitle(Lang.s(R.string.dlg_testing))
-            .setMessage(Lang.s(R.string.dlg_testing_msg))
-            .setCancelable(false)
-            .show()
+        val wait = Panels.busy(this, Lang.s(R.string.dlg_testing), Lang.s(R.string.dlg_testing_msg))
         Thread {
-            val r = SttClient.ping(Config.baseUrl, Config.apiKey, Config.model, Config.language)
+            val r = SttClient.ping(Config.baseUrl, Config.sttKey, Config.model, Config.language)
             runOnUiThread {
-                if (isFinishing) return@runOnUiThread
+                if (isFinishing || isDestroyed) return@runOnUiThread
                 wait.dismiss()
                 when (r) {
                     is SttClient.Result.Ok -> message(Lang.s(R.string.dlg_conn_ok), Lang.s(R.string.dlg_conn_ok_msg))
@@ -765,5 +902,10 @@ class MainActivity : Activity() {
                 "settings put secure enabled_accessibility_services $pkg/$pkg.InjectorService\n" +
                 "settings put secure accessibility_enabled 1"
         message(Lang.s(R.string.dlg_setup_cmds), text)
+    }
+
+    private companion object {
+        /** Settings.Secure key of the system speech recognizer. */
+        const val RECOGNIZER = "voice_recognition_service"
     }
 }

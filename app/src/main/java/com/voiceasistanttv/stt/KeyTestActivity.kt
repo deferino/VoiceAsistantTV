@@ -2,9 +2,12 @@ package com.voiceasistanttv.stt
 
 import android.app.Activity
 import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
 import android.os.SystemClock
 import android.view.KeyEvent
+import android.view.ViewGroup.LayoutParams.MATCH_PARENT
+import android.widget.LinearLayout
 import android.widget.TextView
 
 /**
@@ -19,13 +22,18 @@ class KeyTestActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        tv = TextView(this)
-        tv.textSize = 22f
-        tv.typeface = Typeface.MONOSPACE
-        tv.setTextColor(0xFFFFFFFF.toInt())
-        tv.setBackgroundColor(0xFF121216.toInt())
-        tv.setPadding(dp(48), dp(32), dp(48), dp(32))
-        setContentView(tv)
+        window.setBackgroundDrawable(GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(Ink.BG_TOP, Ink.BG)))
+        val root = LinearLayout(this)
+        root.orientation = LinearLayout.VERTICAL
+        root.setPadding(dp(48), dp(32), dp(48), dp(28))
+        root.addView(label(Lang.s(R.string.keytest_title), 26f, Ink.TEXT, MEDIUM))
+        root.addView(label(Lang.s(R.string.keytest_line1), 15.5f, Ink.DIM, null, 2).apply { setPadding(0, dp(4), 0, 0) })
+        root.addView(label(Lang.s(R.string.keytest_line2), 15.5f, Ink.DIM, null, 2).apply { setPadding(0, dp(2), 0, dp(14)) })
+        tv = label("", 17f, Ink.TEXT, Typeface.MONOSPACE, MAX_LINES)
+        tv.setPadding(dp(20), dp(16), dp(20), dp(16))
+        tv.background = rounded(Ink.SURFACE, 19)
+        root.addView(tv, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
+        setContentView(root)
         render()
     }
 
@@ -43,18 +51,17 @@ class KeyTestActivity : Activity() {
                 0,
                 Lang.s(R.string.keytest_line, KeyEvent.keyCodeToString(event.keyCode), event.keyCode, event.scanCode, event.deviceId)
             )
-            while (lines.size > 12) lines.removeAt(lines.size - 1)
+            while (lines.size > MAX_LINES) lines.removeAt(lines.size - 1)
             render()
         }
         return true
     }
 
     private fun render() {
-        val sb = StringBuilder()
-        sb.append(Lang.s(R.string.keytest_title))
-        sb.append(Lang.s(R.string.keytest_line1))
-        sb.append(Lang.s(R.string.keytest_line2))
-        for (l in lines) sb.append(l).append('\n')
-        tv.text = sb.toString()
+        tv.text = lines.joinToString("\n")
+    }
+
+    private companion object {
+        const val MAX_LINES = 14
     }
 }

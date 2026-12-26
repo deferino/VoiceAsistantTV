@@ -21,6 +21,10 @@ INSTALL (on a Windows 10 / 11 computer on the same network as the TV)
 4. Paste your Groq key (leave it empty to enter it later in the app).
 5. When you see "SETUP COMPLETE", press the assistant key on the remote.
 
+UPDATING FROM VERSION 0.1.x
+The signature changed, so remove the old version first: install.bat uninstall
+Then run install.bat. The app's settings are lost, so have your API keys at hand.
+
 UNDO / GO BACK
 From a command prompt: install.bat uninstall
 (Restores the assistant settings the TV had before, and removes the app.)

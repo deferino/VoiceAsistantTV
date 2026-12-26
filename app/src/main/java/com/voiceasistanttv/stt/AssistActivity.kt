@@ -11,7 +11,6 @@ import android.os.Handler
 import android.util.Log
 import android.os.Looper
 import android.speech.RecognizerIntent
-import android.text.TextUtils
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.View
@@ -27,13 +26,15 @@ import java.util.Locale
  *  - Assistant key / ASSIST request: listens, then writes the text into the focused field (or copies it to the clipboard),
  *  - RecognizerIntent.ACTION_RECOGNIZE_SPEECH: returns the result to the calling app,
  *  - Test from the settings screen: only shows the result.
- * Remote: OK = stop speaking and transcribe, Back = cancel.
+ * Remote: OK = stop speaking and transcribe, Back = cancel, assistant key again = new search (while speaking: same as OK).
  */
 class AssistActivity : Activity(), Transcriber.Listener {
     private lateinit var mic: MicView
     private lateinit var title: TextView
     private lateinit var sub: TextView
     private lateinit var choices: LinearLayout
+    private lateinit var texts: LinearLayout
+    private lateinit var root: FrameLayout
     private lateinit var card: LinearLayout
     private lateinit var cardLp: FrameLayout.LayoutParams
     private var autoFocused = false
@@ -54,6 +55,12 @@ class AssistActivity : Activity(), Transcriber.Listener {
     private var returnMode = false
     private var testMode = false
     private var done = false
+    /** Speech was heard in this recording. */
+    private var heard = false
+    /** The dictated text is on its way back to the app that asked for it. */
+    private var returning = false
+    /** This screen is being rebuilt to listen again (see [assistKeyPressed]). */
+    private var relisten = false
     private var waitingPermission = false
     private var peak = 0
     private val handler = Handler(Looper.getMainLooper())
@@ -107,6 +114,7 @@ class AssistActivity : Activity(), Transcriber.Listener {
         // While the user speaks, warm up connections for the next requests (on the assistant path, the search servers too).
         Prewarm.forAssist(
             withSearch = !returnMode && !testMode,
+            refine = !returnMode && Config.searchTarget != Config.TARGET_WRITE,
             extra = if (spotifyLikely) SpotifyLookup.prewarmUrls() else emptyList()
         )
         // Same idea for the music app: bind its media service while the user speaks (only if a song started there lately).
@@ -119,7 +127,16 @@ class AssistActivity : Activity(), Transcriber.Listener {
             ListenFocus.acquire(this)
             // debug_delay (ms): simulates the speaking time (used to measure the connection warm-up)
             val delay = intent?.getIntExtra("debug_delay", 0)?.toLong() ?: 0L
-            handler.postDelayed({ onResult(debugText) }, delay)
+            // The names are corrected as after real speech, unless --ez debug_norefine true
+            val refine = !returnMode && Config.searchTarget != Config.TARGET_WRITE &&
+                intent?.getBooleanExtra("debug_norefine", false) != true
+            handler.postDelayed({
+                if (!refine) onResult(debugText)
+                else Thread {
+                    val text = QueryRefiner.refine(applicationContext, debugText)
+                    runOnUiThread { if (!isFinishing && !isDestroyed) onResult(text) }
+                }.start()
+            }, delay)
             return
         }
         beginWhenAllowed()
@@ -129,62 +146,65 @@ class AssistActivity : Activity(), Transcriber.Listener {
 
     override fun onNewIntent(intent: Intent?) {
         super.onNewIntent(intent)
-        // The key was pressed again: stop speaking
-        if (done) finishAssist() else transcriber?.stopNow()
+        assistKeyPressed(intent)
+    }
+
+    /**
+     * The assistant key was pressed while this screen is open: every press starts a new search. Only while the user is
+     * speaking (or that speech is being transcribed) it means "I am done", so that nothing already said is lost.
+     */
+    private fun assistKeyPressed(newIntent: Intent?) {
+        when {
+            relisten || waitingPermission || (!done && transcriber == null) -> return // about to listen anyway
+            returning -> finishAssist()
+            !done && heard -> transcriber?.stopNow()
+            else -> {
+                Log.i("VoiceTV", "assist: listening again")
+                relisten = true
+                handler.removeCallbacksAndMessages(null)
+                transcriber?.cancel()
+                // A dictation request or the microphone test is repeated as it is; anything else becomes a normal search.
+                if (!returnMode && !testMode) setIntent(newIntent ?: Intent(this, AssistActivity::class.java).setAction(Intent.ACTION_ASSIST))
+                // A new instance starts clean: late answers of the previous search belong to the destroyed one and are dropped.
+                recreate()
+            }
+        }
     }
 
     private fun buildUi(): View {
-        val root = FrameLayout(this)
-        root.setBackgroundColor(0xB3000000.toInt())
+        root = FrameLayout(this)
 
         card = LinearLayout(this)
         card.orientation = LinearLayout.VERTICAL
-        card.gravity = Gravity.CENTER_HORIZONTAL
-        card.setPadding(dp(32), dp(24), dp(32), dp(28))
-        val bg = GradientDrawable()
-        bg.setColor(0xF2202026.toInt())
-        bg.cornerRadius = dp(28).toFloat()
-        card.background = bg
+        card.background = rounded(Ink.PANEL, 30, 1, Ink.SURFACE_HI)
 
+        // Microphone on the left, text on the right.
+        val head = LinearLayout(this)
+        head.orientation = LinearLayout.HORIZONTAL
+        head.gravity = Gravity.CENTER_VERTICAL
         mic = MicView(this)
-        card.addView(mic, LinearLayout.LayoutParams(dp(140), dp(140)))
-
-        title = TextView(this)
-        title.textSize = 28f
-        title.setTextColor(0xFFFFFFFF.toInt())
-        title.gravity = Gravity.CENTER
-        title.maxLines = 5
-        card.addView(
-            title,
-            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
-                .apply { topMargin = dp(8) }
-        )
-
-        sub = TextView(this)
-        sub.textSize = 18f
-        sub.setTextColor(0xFFB8BCC6.toInt())
-        sub.gravity = Gravity.CENTER
-        card.addView(
-            sub,
-            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
-                .apply { topMargin = dp(8) }
-        )
+        head.addView(mic, LinearLayout.LayoutParams(dp(84), dp(84)).apply { marginEnd = dp(10) })
+        texts = LinearLayout(this)
+        texts.gravity = Gravity.CENTER_VERTICAL
+        title = label("", 24f, Ink.TEXT, MEDIUM)
+        sub = label("", 16f, Ink.DIM)
+        texts.addView(title)
+        texts.addView(sub)
+        head.addView(texts, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        card.addView(head, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
 
         choices = LinearLayout(this)
-        choices.orientation = LinearLayout.HORIZONTAL
+        choices.orientation = LinearLayout.VERTICAL
         choices.visibility = View.GONE
         card.addView(
             choices,
             LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
-                .apply { topMargin = dp(14) }
+                .apply { topMargin = dp(8) }
         )
 
-        val lp = FrameLayout.LayoutParams(
-            dp(720), ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
-        )
-        lp.bottomMargin = dp(56)
-        cardLp = lp
-        root.addView(card, lp)
+        cardLp = FrameLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL)
+        root.addView(card, cardLp)
+        showStatusAgain()
         setStatus(MicView.Mode.IDLE, Lang.s(R.string.st_preparing), "")
         return root
     }
@@ -193,6 +213,8 @@ class AssistActivity : Activity(), Transcriber.Listener {
         mic.mode = mode
         title.text = t
         sub.text = s
+        // One line of text is centered next to the microphone.
+        sub.visibility = if (s.isEmpty() && !choosing) View.GONE else View.VISIBLE
     }
 
     private fun beginWhenAllowed() {
@@ -233,12 +255,16 @@ class AssistActivity : Activity(), Transcriber.Listener {
     private fun startListening() {
         // Debug builds only: debug_wav = saved clips to play instead of the microphone, debug_nospec = no early request.
         val dbg = isDebuggable()
+        val routed = !returnMode && Config.searchTarget != Config.TARGET_WRITE
         val t = Transcriber(
             this,
             speculative = !(dbg && intent?.getBooleanExtra("debug_nospec", false) == true),
             debugFeed = if (dbg) intent?.getStringExtra("debug_wav") else null,
-            // The app names are added to the hint only where the result is routed by name (not for other apps' dictation).
-            promptOverride = if (!returnMode && !testMode && Config.searchTarget != Config.TARGET_WRITE) Config.assistPrompt() else null
+            // Commands and names are expected only where the result is routed (not for other apps' dictation).
+            // The microphone test listens the same way, so it shows what the assistant key would understand.
+            languageOverride = if (routed) Config.assistLanguage() else null,
+            promptOverride = if (routed) Config.assistPrompt() else null,
+            refine = routed
         )
         transcriber = t
         t.start(this)
@@ -257,6 +283,7 @@ class AssistActivity : Activity(), Transcriber.Listener {
     }
 
     override fun onSpeechStart() {
+        heard = true
         title.text = Lang.s(R.string.st_hearing)
     }
 
@@ -269,13 +296,14 @@ class AssistActivity : Activity(), Transcriber.Listener {
         setStatus(MicView.Mode.OK, text, "")
         when {
             returnMode -> {
+                returning = true
                 val data = Intent()
                 data.putStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS, arrayListOf(text))
                 data.putExtra(RecognizerIntent.EXTRA_CONFIDENCE_SCORES, floatArrayOf(1f))
                 setResult(RESULT_OK, data)
                 handler.postDelayed({ finishAssist() }, 400L)
             }
-            testMode -> sub.text = Lang.s(R.string.test_done)
+            testMode -> setStatus(MicView.Mode.OK, text, Lang.s(R.string.test_done))
             else -> routeResult(text)
         }
     }
@@ -513,36 +541,47 @@ class AssistActivity : Activity(), Transcriber.Listener {
         handler.postDelayed({ finishAssist() }, 700L)
     }
 
-    /** Status card: small, bottom center. */
+    /** Status bar: small, at the bottom; the app behind it stays visible. */
     private fun showStatusAgain() {
         choosing = false
+        root.background = GradientDrawable(
+            GradientDrawable.Orientation.BOTTOM_TOP, intArrayOf(0xE6000000.toInt(), 0x59000000, 0x1A000000)
+        )
         choices.visibility = View.GONE
         mic.visibility = View.VISIBLE
-        sub.visibility = View.VISIBLE
-        title.textSize = 28f
-        title.maxLines = 5
-        title.ellipsize = null
-        sub.textSize = 18f
-        card.setPadding(dp(32), dp(24), dp(32), dp(28))
-        cardLp.width = dp(720)
-        cardLp.gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
-        cardLp.bottomMargin = dp(56)
+        layoutTexts(oneLine = false)
+        card.setPadding(dp(14), dp(10), dp(30), dp(10))
+        cardLp.width = dp(640)
+        cardLp.bottomMargin = dp(36)
         card.layoutParams = cardLp
     }
 
     /** Results panel: wide, at the bottom of the screen (like Google Assistant results). */
     private fun showPanel() {
+        root.setBackgroundColor(Ink.SCRIM)
         mic.visibility = View.GONE
+        layoutTexts(oneLine = true)
         sub.visibility = View.VISIBLE
-        title.textSize = 20f
-        title.maxLines = 1
-        title.ellipsize = TextUtils.TruncateAt.END
-        sub.textSize = 14f
-        card.setPadding(dp(32), dp(14), dp(32), dp(16))
+        card.setPadding(dp(28), dp(16), dp(28), dp(16))
         cardLp.width = minOf(dp(1240), resources.displayMetrics.widthPixels - dp(64))
-        cardLp.gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
-        cardLp.bottomMargin = dp(28)
+        cardLp.bottomMargin = dp(24)
         card.layoutParams = cardLp
+    }
+
+    /** [oneLine]: the title of a panel with a short hint at the end of the line; otherwise the status text with details below it. */
+    private fun layoutTexts(oneLine: Boolean) {
+        texts.orientation = if (oneLine) LinearLayout.HORIZONTAL else LinearLayout.VERTICAL
+        title.textSize = if (oneLine) 20f else 24f
+        title.maxLines = if (oneLine) 1 else 5
+        title.layoutParams = if (oneLine) LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            .apply { marginStart = dp(6) }
+        else LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        sub.textSize = if (oneLine) 13f else 16f
+        sub.maxLines = if (oneLine) 1 else 3
+        sub.setTextColor(if (oneLine) Ink.FAINT else Ink.DIM)
+        sub.layoutParams = LinearLayout.LayoutParams(
+            if (oneLine) ViewGroup.LayoutParams.WRAP_CONTENT else ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        ).apply { if (oneLine) marginStart = dp(20) else topMargin = dp(2) }
     }
 
     /** Card scale based on screen height (cards shrink on small/dense screens). */
@@ -558,11 +597,8 @@ class AssistActivity : Activity(), Transcriber.Listener {
     private var pendingSections = 0
 
     private fun addHeader(parent: LinearLayout, headerText: String): TextView {
-        val h = TextView(this)
-        h.text = headerText.uppercase()
-        h.textSize = 14f
-        h.setTextColor(0xFF4FC3A1.toInt())
-        h.setPadding(dp(8), dp(3), 0, dp(1))
+        val h = label(headerText, 14.5f, Ink.DIM, MEDIUM)
+        h.setPadding(dp(6), dp(4), 0, dp(2))
         parent.addView(h)
         return h
     }
@@ -584,11 +620,8 @@ class AssistActivity : Activity(), Transcriber.Listener {
 
     private fun setNote(sec: Section, text: String) {
         sec.row.removeAllViews()
-        val t = TextView(this)
-        t.text = text
-        t.textSize = 16f
-        t.setTextColor(0xFFB8BCC6.toInt())
-        t.setPadding(dp(10), dp(14), dp(10), dp(14))
+        val t = label(text, 15.5f, Ink.DIM, null, 2)
+        t.setPadding(dp(6), dp(12), dp(6), dp(12))
         sec.row.addView(t)
     }
 
@@ -605,21 +638,6 @@ class AssistActivity : Activity(), Transcriber.Listener {
             }
         }
         sec.row.addView(v, lp)
-    }
-
-    private fun button(label: String, onPick: () -> Unit): TextView {
-        val b = TextView(this)
-        b.text = label
-        b.textSize = 15f
-        b.setTextColor(0xFFFFFFFF.toInt())
-        b.gravity = Gravity.CENTER
-        b.maxLines = 1
-        b.setPadding(dp(18), dp(9), dp(18), dp(9))
-        b.isFocusable = true
-        b.isClickable = true
-        b.background = focusDrawable()
-        b.setOnClickListener { onPick() }
-        return b
     }
 
     private fun showResults(text: String, youtube: Boolean, nuvio: Boolean) {
@@ -641,7 +659,7 @@ class AssistActivity : Activity(), Transcriber.Listener {
         val dm = resources.displayMetrics
         val sections = LinearLayout(this)
         sections.orientation = LinearLayout.VERTICAL
-        val scroll = MaxHeightScrollView(this, dm.heightPixels - dp(200))
+        val scroll = MaxHeightScrollView(this, dm.heightPixels - dp(170))
         scroll.isVerticalScrollBarEnabled = false
         resultsScroll = scroll
         scroll.addView(sections, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
@@ -665,10 +683,9 @@ class AssistActivity : Activity(), Transcriber.Listener {
 
         val footer = LinearLayout(this)
         footer.orientation = LinearLayout.HORIZONTAL
-        footer.gravity = Gravity.CENTER
-        val flp = { LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { setMargins(dp(8), 0, dp(8), 0) } }
-        if (youtube) footer.addView(button(Lang.s(R.string.btn_all_in_smarttube)) { openSmartTube(text) }, flp())
-        footer.addView(button(Lang.s(R.string.btn_write_text)) { writeText(text) }, flp())
+        footer.gravity = Gravity.CENTER_VERTICAL
+        if (youtube) footer.addView(pillButton(Lang.s(R.string.btn_all_in_smarttube)) { openSmartTube(text) }, footerLp())
+        footer.addView(pillButton(Lang.s(R.string.btn_write_text)) { writeText(text) }, footerLp())
         choices.addView(
             footer,
             LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
@@ -698,7 +715,7 @@ class AssistActivity : Activity(), Transcriber.Listener {
 
     private fun footerLp() =
         LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
-            .apply { setMargins(dp(8), 0, dp(8), 0) }
+            .apply { setMargins(dp(4), 0, dp(6), 0) }
 
     private fun addPlain(sec: Section, v: View) {
         val lp = (v.layoutParams as? LinearLayout.LayoutParams)
@@ -734,7 +751,7 @@ class AssistActivity : Activity(), Transcriber.Listener {
         showPanel()
         sub.visibility = View.GONE
         // The weather panel is taller: trim the margins a little so it fits the screen
-        card.setPadding(dp(32), dp(10), dp(32), dp(12))
+        card.setPadding(dp(28), dp(12), dp(28), dp(12))
         cardLp.bottomMargin = dp(18)
         card.layoutParams = cardLp
         choosing = true
@@ -752,11 +769,11 @@ class AssistActivity : Activity(), Transcriber.Listener {
         scroll.addView(sections, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         choices.addView(scroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
 
-        addHeader(sections, rep.place.label().uppercase(Lang.locale()))
+        addHeader(sections, rep.place.label())
         sections.addView(
             WeatherUi.summary(this, rep, q.dayOffset, kk),
             LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
-                .apply { setMargins(dp(2), dp(2), dp(2), dp(4)) }
+                .apply { setMargins(dp(6), dp(2), dp(6), dp(4)) }
         )
         if (rep.hours.isNotEmpty()) {
             val sec = makeSection(sections, if (q.dayOffset <= 0) Lang.s(R.string.sec_hourly) else Lang.s(R.string.sec_through_day))
@@ -767,17 +784,12 @@ class AssistActivity : Activity(), Transcriber.Listener {
 
         val footer = LinearLayout(this)
         footer.orientation = LinearLayout.HORIZONTAL
-        footer.gravity = Gravity.CENTER
-        footer.addView(button(Lang.s(R.string.btn_close)) { finishAssist() }, footerLp())
-        footer.addView(button(Lang.s(R.string.btn_search_yt_nuvio)) { routeSearch(text) }, footerLp())
+        footer.gravity = Gravity.CENTER_VERTICAL
+        footer.addView(pillButton(Lang.s(R.string.btn_close)) { finishAssist() }, footerLp())
+        footer.addView(pillButton(Lang.s(R.string.btn_search_yt_nuvio)) { routeSearch(text) }, footerLp())
         // Open-Meteo terms of use: the source must be credited
         footer.addView(
-            TextView(this).apply {
-                this.text = Lang.s(R.string.weather_credit)
-                textSize = 12f
-                setTextColor(0xFF8A8F99.toInt())
-                setPadding(dp(24), 0, 0, 0)
-            },
+            label(Lang.s(R.string.weather_credit), 12.5f, Ink.FAINT).apply { setPadding(dp(16), 0, 0, 0) },
             LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
         )
         choices.addView(
@@ -898,9 +910,15 @@ class AssistActivity : Activity(), Transcriber.Listener {
     // ---- Remote control ----
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
+        when (keyCode) {
+            // Most TVs keep this key and call the assistant service (onNewIntent); some send it to the screen in front.
+            KeyEvent.KEYCODE_ASSIST, KeyEvent.KEYCODE_VOICE_ASSIST, KeyEvent.KEYCODE_SEARCH -> {
+                if (event == null || event.repeatCount == 0) assistKeyPressed(null)
+                return true
+            }
+        }
         if (choosing) {
             when (keyCode) {
-                KeyEvent.KEYCODE_ASSIST, KeyEvent.KEYCODE_VOICE_ASSIST, KeyEvent.KEYCODE_SEARCH,
                 KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER -> {
                     if (event == null || event.repeatCount == 0) {
                         val f = currentFocus
@@ -913,10 +931,7 @@ class AssistActivity : Activity(), Transcriber.Listener {
         when (keyCode) {
             KeyEvent.KEYCODE_DPAD_CENTER,
             KeyEvent.KEYCODE_ENTER,
-            KeyEvent.KEYCODE_NUMPAD_ENTER,
-            KeyEvent.KEYCODE_ASSIST,
-            KeyEvent.KEYCODE_VOICE_ASSIST,
-            KeyEvent.KEYCODE_SEARCH -> {
+            KeyEvent.KEYCODE_NUMPAD_ENTER -> {
                 if (event == null || event.repeatCount == 0) {
                     if (done) finishAssist() else transcriber?.stopNow()
                 }
@@ -985,7 +1000,7 @@ class AssistActivity : Activity(), Transcriber.Listener {
         super.onStop()
         Log.i("VoiceTV", "assist: onStop (finishing=$isFinishing)")
         // If the user moved elsewhere, stop listening (except while the permission dialog is open)
-        if (!isFinishing && !waitingPermission && !musicBusy) {
+        if (!isFinishing && !waitingPermission && !musicBusy && !relisten) {
             transcriber?.cancel()
             finishAssist()
         }
@@ -997,7 +1012,8 @@ class AssistActivity : Activity(), Transcriber.Listener {
         transcriber?.cancel()
         dropMusicLink()
         // Music paused for listening resumes now; if another app takes over, wait so the old music does not flash back on.
-        ListenFocus.release(if (handedOver) 8000L else 0L)
+        // When listening again, the new instance keeps the focus.
+        if (!relisten) ListenFocus.release(if (handedOver) 8000L else 0L)
         super.onDestroy()
     }
 

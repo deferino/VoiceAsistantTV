@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- A magnifier with a sound wave in its lens. Drawn on a 96x96 tile; the group puts the tile on the visible 72 of the 108 units. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <group
+        android:scaleX="0.75"
+        android:scaleY="0.75"
+        android:translateX="18"
+        android:translateY="18">
+        <path
+            android:pathData="M18,43a25,25 0,1 1,50 0a25,25 0,1 1,-50 0z"
+            android:strokeColor="#5FD3B2"
+            android:strokeLineCap="round"
+            android:strokeWidth="7" />
+        <path
+            android:pathData="M62.5,62.5L75,75"
+            android:strokeColor="#5FD3B2"
+            android:strokeLineCap="round"
+            android:strokeWidth="9.5" />
+        <path
+            android:pathData="M32,40.8v4.4"
+            android:strokeColor="#F1F5F6"
+            android:strokeLineCap="round"
+            android:strokeWidth="6.6" />
+        <path
+            android:pathData="M43,33.3v19.4"
+            android:strokeColor="#F1F5F6"
+            android:strokeLineCap="round"
+            android:strokeWidth="6.6" />
+        <path
+            android:pathData="M54,38.3v9.4"
+            android:strokeColor="#F1F5F6"
+            android:strokeLineCap="round"
+            android:strokeWidth="6.6" />
+    </group>
+</vector>

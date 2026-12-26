@@ -28,7 +28,9 @@ object MediaSearch {
         val poster: String = "",
         val overview: String = "",
         val rating: String = "",
-        val genres: String = ""
+        val genres: String = "",
+        /** Title in the original language (TMDB only): "Interstellar" for the Turkish title "Yıldızlararası". Used for ranking. */
+        val originalTitle: String = ""
     ) {
         val typeLabel: String get() = if (type == "movie") Lang.s(R.string.type_movie) else Lang.s(R.string.type_series)
     }
@@ -128,8 +130,8 @@ object MediaSearch {
             val kind = o.optString("media_type")
             if (kind != "movie" && kind != "tv") continue
             val isMovie = kind == "movie"
-            val title = (if (isMovie) o.optString("title") else o.optString("name"))
-                .ifBlank { o.optString("original_title").ifBlank { o.optString("original_name") } }
+            val original = o.optString(if (isMovie) "original_title" else "original_name")
+            val title = o.optString(if (isMovie) "title" else "name").ifBlank { original }
             val date = o.optString(if (isMovie) "release_date" else "first_air_date")
             val path = o.optString("poster_path")
             val vote = o.optDouble("vote_average", 0.0)
@@ -138,7 +140,8 @@ object MediaSearch {
                     if (isMovie) "movie" else "series", "", title, date.take(4), o.optLong("id"),
                     poster = if (path.isNotBlank() && path != "null") "https://image.tmdb.org/t/p/w185$path" else "",
                     overview = o.optString("overview"),
-                    rating = if (vote > 0.0) "TMDB " + String.format(Locale.US, "%.1f", vote) else ""
+                    rating = if (vote > 0.0) "TMDB " + String.format(Locale.US, "%.1f", vote) else "",
+                    originalTitle = original
                 )
             )
         }
@@ -153,11 +156,14 @@ object MediaSearch {
         return folded.lowercase(Locale.ROOT).filter { it.isLetterOrDigit() }
     }
 
-    /** Closest matches to the searched name first; ties keep the source order. */
+    /**
+     * Closest matches to the searched name first; ties keep the source order. A title counts by its localized or its original
+     * name, whichever is closer: with a Turkish UI the film searched as "interstellar" is listed as "Yıldızlararası".
+     */
     private fun rank(items: List<Item>, q: String): List<Item> {
         val nq = norm(q)
-        fun score(it: Item): Int {
-            val t = norm(it.title)
+        fun score(name: String): Int {
+            val t = norm(name)
             return when {
                 t == nq -> 0
                 t.startsWith(nq) -> 1
@@ -165,7 +171,7 @@ object MediaSearch {
                 else -> 3
             }
         }
-        return items.sortedBy { score(it) }
+        return items.sortedBy { minOf(score(it.title), score(it.originalTitle)) }
     }
 
     private fun get(url: String, bearer: String?): String = NetLog.timed(url) { getImpl(url, bearer) }

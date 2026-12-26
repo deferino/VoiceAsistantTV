@@ -24,7 +24,7 @@ set "SDKP=%ANDROID_HOME:\=/%"
 > local.properties echo sdk.dir=%SDKP%
 :havelocal
 
-call gradlew.bat assembleRelease --console=plain >> logs\release.log 2>&1
+call .\gradlew.bat assembleRelease --console=plain >> logs\release.log 2>&1 < nul
 set "RC=%ERRORLEVEL%"
 if not "%RC%"=="0" goto fail
 set "APK=app\build\outputs\apk\release\app-release.apk"

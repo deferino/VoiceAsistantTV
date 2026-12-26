@@ -4,11 +4,8 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Outline
-import android.graphics.Typeface
-import android.graphics.drawable.GradientDrawable
 import android.os.Handler
 import android.os.Looper
-import android.text.TextUtils
 import android.util.LruCache
 import android.view.Gravity
 import android.view.View
@@ -93,15 +90,8 @@ class FitColumn(ctx: Context) : LinearLayout(ctx) {
 
 /** Result cards: YouTube video (wide thumbnail) and movie/series (poster + details). Same design language as the settings screen. */
 object ResultCards {
-    private const val WHITE = 0xFFFFFFFF.toInt()
-    private const val GRAY = 0xFFB8BCC6.toInt()
-    private const val DIM = 0xFF8A8F99.toInt()
-
     private fun rounded(ctx: Context, v: ImageView, radiusDp: Int) {
-        val bg = GradientDrawable()
-        bg.setColor(0xFF1B1B21.toInt())
-        bg.cornerRadius = ctx.dp(radiusDp).toFloat()
-        v.background = bg
+        v.background = ctx.rounded(Ink.PANEL, radiusDp)
         v.clipToOutline = true
         v.outlineProvider = object : ViewOutlineProvider() {
             override fun getOutline(view: View, outline: Outline) {
@@ -111,24 +101,17 @@ object ResultCards {
         v.scaleType = ImageView.ScaleType.CENTER_CROP
     }
 
-    private fun text(ctx: Context, t: String, sizeSp: Float, color: Int, lines: Int, bold: Boolean = false): TextView {
-        val tv = TextView(ctx)
-        tv.text = t
-        tv.textSize = sizeSp
-        tv.setTextColor(color)
-        tv.maxLines = lines
-        tv.ellipsize = TextUtils.TruncateAt.END
-        if (bold) tv.setTypeface(null, Typeface.BOLD)
-        return tv
-    }
+    private fun text(ctx: Context, t: String, sizeSp: Float, color: Int, lines: Int, medium: Boolean = false): TextView =
+        ctx.label(t, sizeSp, color, if (medium) MEDIUM else null, lines)
 
     private fun cardShell(ctx: Context, horizontal: Boolean, onPick: () -> Unit): LinearLayout {
         val c = LinearLayout(ctx)
         c.orientation = if (horizontal) LinearLayout.HORIZONTAL else LinearLayout.VERTICAL
-        c.setPadding(ctx.dp(6), ctx.dp(5), ctx.dp(6), ctx.dp(5))
+        c.setPadding(ctx.dp(6), ctx.dp(6), ctx.dp(6), ctx.dp(6))
         c.isFocusable = true
         c.isClickable = true
-        c.background = ctx.focusDrawable()
+        c.background = ctx.cardDrawable()
+        c.growOnFocus()
         c.setOnClickListener { onPick() }
         return c
     }
@@ -145,12 +128,9 @@ object ResultCards {
         frame.addView(img, FrameLayout.LayoutParams(w, h))
         ImageLoader.load("https://i.ytimg.com/vi/${v.id}/mqdefault.jpg", img, w)
         if (v.duration.isNotBlank()) {
-            val badge = text(ctx, v.duration, 12f, WHITE, 1, true)
+            val badge = text(ctx, v.duration, 12f, Ink.TEXT, 1, true)
             badge.setPadding(ctx.dp(6), ctx.dp(1), ctx.dp(6), ctx.dp(1))
-            val bb = GradientDrawable()
-            bb.setColor(0xCC000000.toInt())
-            bb.cornerRadius = ctx.dp(4).toFloat()
-            badge.background = bb
+            badge.background = ctx.rounded(0xD90C1014.toInt(), 6)
             val lp = FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
             lp.gravity = Gravity.BOTTOM or Gravity.END
             lp.setMargins(0, 0, ctx.dp(6), ctx.dp(6))
@@ -158,27 +138,29 @@ object ResultCards {
         }
         card.addView(frame, LinearLayout.LayoutParams(w, h))
 
-        val t = text(ctx, v.title, 14.5f, WHITE, 2, true)
+        val t = text(ctx, v.title, 14.5f, Ink.TEXT, 2, true)
         t.setPadding(ctx.dp(2), ctx.dp(6), ctx.dp(2), 0)
         card.addView(t, LinearLayout.LayoutParams(w, ViewGroup.LayoutParams.WRAP_CONTENT))
         if (v.channel.isNotBlank()) {
-            val c = text(ctx, v.channel, 12.5f, GRAY, 1)
+            val c = text(ctx, v.channel, 12.5f, Ink.DIM, 1)
             c.setPadding(ctx.dp(2), ctx.dp(2), ctx.dp(2), 0)
             card.addView(c, LinearLayout.LayoutParams(w, ViewGroup.LayoutParams.WRAP_CONTENT))
         }
         val meta = listOf(v.views, v.published).filter { it.isNotBlank() }.joinToString("  ·  ")
         if (meta.isNotBlank()) {
-            val m = text(ctx, meta, 12f, DIM, 1)
+            val m = text(ctx, meta, 12f, Ink.FAINT, 1)
             m.setPadding(ctx.dp(2), ctx.dp(1), ctx.dp(2), 0)
+            // No room for both: show the views only, not a half-cut date.
+            if (v.views.isNotBlank() && m.paint.measureText(meta) > w - ctx.dp(4)) m.text = v.views
             card.addView(m, LinearLayout.LayoutParams(w, ViewGroup.LayoutParams.WRAP_CONTENT))
         }
         return card
     }
 
     fun titleCard(ctx: Context, item: MediaSearch.Item, k: Float, onPick: () -> Unit): View {
-        val pw = ctx.dp((82 * k).toInt())
+        val pw = ctx.dp((94 * k).toInt())
         val ph = pw * 3 / 2
-        val tw = ctx.dp((190 * k).toInt())
+        val tw = ctx.dp((204 * k).toInt())
         val card = cardShell(ctx, true, onPick)
 
         val img = ImageView(ctx)
@@ -189,17 +171,17 @@ object ResultCards {
         val col = FitColumn(ctx)
         col.orientation = LinearLayout.VERTICAL
         col.setPadding(ctx.dp(10), ctx.dp(2), ctx.dp(4), 0)
-        col.addView(text(ctx, item.title, 15.5f, WHITE, 2, true))
+        col.addView(text(ctx, item.title, 15.5f, Ink.TEXT, 2, true))
         val line = listOf(item.year, item.typeLabel).filter { it.isNotBlank() }.joinToString("  ·  ")
-        if (line.isNotBlank()) col.addView(text(ctx, line, 12.5f, GRAY, 1).apply { setPadding(0, ctx.dp(3), 0, 0) })
+        if (line.isNotBlank()) col.addView(text(ctx, line, 12.5f, Ink.DIM, 1).apply { setPadding(0, ctx.dp(3), 0, 0) })
         if (item.rating.isNotBlank()) {
-            col.addView(text(ctx, item.rating, 12.5f, 0xFF4FC3A1.toInt(), 1).apply { setPadding(0, ctx.dp(1), 0, 0) })
+            col.addView(text(ctx, item.rating, 12.5f, Ink.ACCENT, 1).apply { setPadding(0, ctx.dp(1), 0, 0) })
         }
         if (item.genres.isNotBlank()) {
-            col.addView(text(ctx, item.genres, 12f, DIM, 1).apply { setPadding(0, ctx.dp(1), 0, 0) })
+            col.addView(text(ctx, item.genres, 12f, Ink.FAINT, 1).apply { setPadding(0, ctx.dp(1), 0, 0) })
         }
         if (item.overview.isNotBlank()) {
-            col.addView(text(ctx, item.overview, 12f, GRAY, 2).apply { setPadding(0, ctx.dp(4), 0, 0) })
+            col.addView(text(ctx, item.overview, 12f, Ink.DIM, 2).apply { setPadding(0, ctx.dp(4), 0, 0) })
         }
         card.addView(col, LinearLayout.LayoutParams(tw, ph))
         return card
