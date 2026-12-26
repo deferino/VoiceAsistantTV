@@ -11,14 +11,16 @@ PREPARE (one time, on the TV)
 2. Settings - Device Preferences - Developer options - turn ON "USB debugging" and, if you see it,
    "Network debugging".
 3. Note the TV's IP address (Settings - Network and Internet - your connected network).
-4. Optional: get a free Groq API key at https://console.groq.com/keys
+4. Get a free Groq API key at https://console.groq.com/keys
+   (speech recognition needs a key; Deepgram and OpenAI keys work too)
 
 INSTALL (on a Windows 10 / 11 computer on the same network as the TV)
 1. Extract everything in this zip into one folder (keep all files together).
 2. Double-click install.bat   (the installer's language follows Windows).
 3. Type the TV's IP address. On the first connection the TV may ask "Allow USB debugging?" -
    tick "Always allow" and press OK.
-4. Paste your Groq key (leave it empty to enter it later in the app).
+4. Paste your Groq key. For Deepgram or OpenAI leave it empty and enter the key later on the TV
+   (Settings - Speech to text: first the Provider, then its key).
 5. When you see "SETUP COMPLETE", press the assistant key on the remote.
 
 UPDATING FROM VERSION 0.1.x
